@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react'
 import { connect, useDispatch } from 'react-redux'
 import { fetchInvoices, fetchInvoicesReturn, fetchAllInvoices, fetchAllInvoicesReturn, fetchInvoicesSummary, fetchInvoicesSummaryReturn, fetchOrderNotifications, deleteNotification, clearNotifications, fetchUsedMaterials, addUsedMaterial, fetchUsedMaterialsHistory, fetchUsedMaterialsHistoryAction, fetchAllUsedMaterialsHistoryAction, archiveAllDataMonthly, updateUsedMaterialLocal, fetchRemainingMaterialsStart, setRemainingMaterialsStart } from '../../../redux/actions/invoices'; // шлях до ваших екшенів інвойсів
+
 import { updateProductShortName } from '../../../redux/actions/products';
 
 import classes from './InvoicesPage.module.css';
@@ -795,6 +796,12 @@ const UsedMaterialsTable = ({
 	invoicesSummary,
 	usedMaterials,
 	usedMaterialsHistory,
+	allUsedMaterialsHistory,
+	allArchiveUsedMaterialsHistory,
+	isLoadingAllArchives,
+	isSearchAllArchives,
+	setIsSearchAllArchives,
+	onLoadAllArchives,
 	stock,
 	fetchUsedMaterials,
 	addUsedMaterial,
@@ -805,6 +812,7 @@ const UsedMaterialsTable = ({
 	dynamicProductIds, // ЗМІНА: тепер отримуємо це як пропс від батька
 	dynamicUserIds, // ЗМІНА: тепер отримуємо це як пропс від батька
 	setLiveDynamicProductIds,
+	objectAgreements,
 	setLiveDynamicUserIds,
 	isArchiveMode,
 	isVisible,
@@ -821,6 +829,7 @@ const UsedMaterialsTable = ({
 	const [agreementValues, setAgreementValues] = useState({});
 	const [commonAgreement, setCommonAgreement] = useState('');
 	const [searchAgreement, setSearchAgreement] = useState('');
+	const [newObjectName, setNewObjectName] = useState('');
 	const [isEditingIds, setIsEditingIds] = useState(false);
 	const [newIdsString, setNewIdsString] = useState("");
 
@@ -829,6 +838,9 @@ const UsedMaterialsTable = ({
 
 	const [historyModal, setHistoryModal] = useState({ isOpen: false, data: [], productId: null });
 	const [editingEntryId, setEditingEntryId] = useState(null);
+	const [agreementsModalOpen, setAgreementsModalOpen] = useState(false);
+	const [editingAgreementIndex, setEditingAgreementIndex] = useState(null);
+	const [editingAgreementValue, setEditingAgreementValue] = useState('');
 	const [commentValues, setCommentValues] = useState({}); // Стейт для коментарів у таблиці
 
 	// 💡 СТАНИ ТА ФУНКЦІЯ ДЛЯ РЕДАГУВАННЯ SHORT NAME:
@@ -844,7 +856,6 @@ const UsedMaterialsTable = ({
 		// Оновлюємо ShortName через Redux-екшен (використовуємо dispatch)
 		dispatch(updateProductShortName(productId, editShortValue));
 	};
-
 
 	// Знаходимо користувача в масиві за його ID
 	const userObj = customers?.find(c => String(c.id) === String(selectedUser));
@@ -930,27 +941,107 @@ const UsedMaterialsTable = ({
 
 	}, [usedMaterialsHistory, historyModal.isOpen, historyModal.productId]);
 
-	const handleSearchByAgreement = () => {
-		const term = searchAgreement.trim();
-		if (!term) {
-			alert("Введіть номер угоди для пошуку");
-			return;
-		}
+	const handleSearchByAgreement = async () => {
+		try {
+			const rawTerm = searchAgreement.trim();
+			if (!rawTerm) {
+				alert("Введіть номер угоди для пошуку");
+				return;
+			}
 
-		// 1. Беремо дані безпосередньо з пропсів (вони вже там завдяки Action)
-		const allHistory = usedMaterialsHistory || {};
-		let foundMaterials = [];
+			const isMultiAgreement = rawTerm.includes(',');
 
-		// 2. Проходимо по ID товарів, які зараз використовуються
-		dynamicProductIds.forEach(productId => {
-			const productHistoryRaw = allHistory[productId];
+			// Розбиваємо введений рядок по комах, прибираємо зайві пробіли та порожні значення
+			const agreementsList = rawTerm
+				.split(',')
+				.map(item => item.trim())
+				.filter(item => item !== '');
 
-			if (productHistoryRaw) {
-				// Отримуємо масив записів (перетворюємо об'єкт Firebase у масив)
+			if (agreementsList.length === 0) {
+				alert("Введіть коректний номер угоди для пошуку");
+				return;
+			}
+
+			const normalizedTerms = agreementsList.map(term => term.toLowerCase());
+
+			// Перевіряємо, чи назва/номер угоди містить хоча б один пошуковий фрагмент
+			const matchesAnyTerm = (agreementValue) => {
+				const normalizedAg = String(agreementValue || '').trim().toLowerCase();
+				if (!normalizedAg) return false;
+				return normalizedTerms.some(term => normalizedAg.includes(term));
+			};
+
+			const mergeHistorySources = (baseHistory = {}, extraHistory = {}) => {
+				const merged = {};
+				let idx = 0;
+
+				const appendSource = (sourceObj, fallbackTag = "") => {
+					if (!sourceObj || typeof sourceObj !== 'object') return;
+
+					Object.entries(sourceObj).forEach(([uId, userProducts]) => {
+						if (!userProducts || typeof userProducts !== 'object') return;
+						if (!merged[uId]) merged[uId] = {};
+
+						Object.entries(userProducts).forEach(([productId, logsObj]) => {
+							if (!logsObj || typeof logsObj !== 'object') return;
+							if (!merged[uId][productId]) merged[uId][productId] = {};
+
+							Object.entries(logsObj).forEach(([logKey, logData]) => {
+								if (!logData || typeof logData !== 'object') return;
+								const uniqueKey = `${logKey}_${fallbackTag}_${idx++}`;
+								merged[uId][productId][uniqueKey] = {
+									...logData,
+									_archiveSource: logData._archiveSource || fallbackTag
+								};
+							});
+						});
+					});
+				};
+
+				appendSource(baseHistory, "LIVE");
+				appendSource(extraHistory, "АРХІВ");
+
+				return merged;
+			};
+
+			let effectiveAllHistory = allUsedMaterialsHistory || {};
+			let effectiveSingleHistory = usedMaterialsHistory || {};
+
+			if (isSearchAllArchives && typeof onLoadAllArchives === 'function') {
+				const archiveHistory = await onLoadAllArchives();
+
+				if (effectiveAllHistory && Object.keys(effectiveAllHistory).length > 0) {
+					effectiveAllHistory = mergeHistorySources(effectiveAllHistory, archiveHistory || {});
+				} else if (effectiveSingleHistory && Object.keys(effectiveSingleHistory).length > 0) {
+					const wrappedSingle = selectedUser ? { [selectedUser]: effectiveSingleHistory } : {};
+					effectiveAllHistory = mergeHistorySources(wrappedSingle, archiveHistory || {});
+				} else {
+					effectiveAllHistory = archiveHistory || {};
+				}
+			}
+
+			const hasGlobalHistory = effectiveAllHistory && Object.keys(effectiveAllHistory).length > 0;
+			let foundMaterials = [];
+
+			const escapeHtml = (str) =>
+				String(str ?? '')
+					.replace(/&/g, '&amp;')
+					.replace(/</g, '&lt;')
+					.replace(/>/g, '&gt;')
+					.replace(/"/g, '&quot;');
+
+			const formatCrewLabel = (uId) => {
+				if (!uId && uId !== 0) return "";
+				const userObj = (customers || []).find(c => String(c.id) === String(uId));
+				const namePart = userObj?.name ? userObj.name.trim() : "";
+				return namePart ? `${namePart}(${uId})` : `ID(${uId})`;
+			};
+
+			const processProductHistory = (productId, productHistoryRaw, uId = "") => {
+				if (!productHistoryRaw || typeof productHistoryRaw !== 'object') return;
+
 				const historyArray = Object.values(productHistoryRaw);
-
-				// Фільтруємо за номером угоди
-				const matches = historyArray.filter(log => String(log.agreement).trim() === term);
+				const matches = historyArray.filter(log => matchesAnyTerm(log.agreement));
 
 				if (matches.length > 0) {
 					const productInfo = fullMaterialsList.find(
@@ -968,67 +1059,473 @@ const UsedMaterialsTable = ({
 							})
 							: "---";
 
+						const resolvedUserId = match.userId ?? match.workerId ?? uId;
+						const archiveNote = match._archiveSource ? ` [Архів: ${match._archiveSource}]` : "";
+
 						foundMaterials.push({
+							productId: String(productId),
+							agreement: String(match.agreement || '').trim(),
+							userId: resolvedUserId ? String(resolvedUserId) : "",
+							crewLabel: formatCrewLabel(resolvedUserId),
 							name: productInfo?.name || `Товар #${productId}`,
 							name_short: productInfo?.name_short || "",
 							quantity: Number(match.value || 0),
 							units: productInfo?.units || '',
-							date: date,
-							comment: match.comment || ""
+							date,
+							comment: `${match.comment || ""}${archiveNote}`.trim()
 						});
 					});
 				}
+			};
+
+			if (hasGlobalHistory) {
+				Object.entries(effectiveAllHistory).forEach(([uId, userProducts]) => {
+					if (!userProducts || typeof userProducts !== 'object') return;
+
+					const productIdsToScan =
+						dynamicProductIds && dynamicProductIds.length > 0
+							? Array.from(new Set([...dynamicProductIds.map(String), ...Object.keys(userProducts)]))
+							: Object.keys(userProducts);
+
+					productIdsToScan.forEach(productId => {
+						processProductHistory(productId, userProducts[productId], uId);
+					});
+				});
+			} else {
+				const productIdsToScan =
+					dynamicProductIds && dynamicProductIds.length > 0
+						? Array.from(new Set([...dynamicProductIds.map(String), ...Object.keys(effectiveSingleHistory)]))
+						: Object.keys(effectiveSingleHistory);
+
+				productIdsToScan.forEach(productId => {
+					processProductHistory(productId, effectiveSingleHistory[productId], selectedUser || "");
+				});
 			}
-		});
 
-		// 3. Результат пошуку
-		if (foundMaterials.length === 0) {
-			alert(`По угоді №${term} не списано товарів`);
-		} else {
-			// 1. Формуємо детальний список з датами та кількістю
-			const listText = foundMaterials
-				.map(m => {
-					const commentPart = m.comment ? ` (Прим: ${m.comment})` : "";
-					return `• [${m.date}] ${m.name}: ${m.quantity} ${m.units}${commentPart}`;
-				})
-				.join('\n');
+			// Унікальні реальні назви/номери угод, які знайшлися
+			const foundAgreementsList = Array.from(new Set(foundMaterials.map(m => m.agreement)));
 
-			// 2. Формуємо короткий список: беремо суто name_short і фільтруємо від порожніх та "no"
-			const shortNamesText = foundMaterials
-				.filter(m => {
-					// Визначаємо, яка назва буде використовуватися
-					const nameToUse = (m.name_short && String(m.name_short).trim() !== '')
-						? m.name_short
-						: m.name;
+			const searchLabel = agreementsList.length > 1
+				? `угодах (${agreementsList.join(', ')})`
+				: `угоді №${agreementsList[0]}`;
 
-					if (!nameToUse) return false;
+			if (foundMaterials.length === 0) {
+				alert(`По ${searchLabel} не списано товарів`);
+				return;
+			}
 
-					const cleaned = String(nameToUse).trim().toLowerCase();
-					// Відсіюємо порожні назви та "no"
-					return cleaned !== '' && cleaned !== 'no';
-				})
-				.map(m => {
-					const hasShort = m.name_short && String(m.name_short).trim() !== '';
-					const name = hasShort ? m.name_short : m.name;
-					return `${name}-${m.quantity}`;
-					// return `${name} : ${m.quantity} ${m.units}`;
-				})
+			// Запити/фрагменти, по яких не знайдено жодної угоди
+			const notFoundAgreements = agreementsList.filter(rawItem => {
+				const normItem = rawItem.toLowerCase();
+				return !foundAgreementsList.some(foundAg => foundAg.toLowerCase().includes(normItem));
+			});
+
+			// Запити/фрагменти, по яких Є списання (забираємо ті, що в notFoundAgreements)
+			const activeSearchTerms = agreementsList.filter(rawItem => {
+				const normItem = rawItem.toLowerCase();
+				return foundAgreementsList.some(foundAg => foundAg.toLowerCase().includes(normItem));
+			});
+
+			const headingTerms = activeSearchTerms.length > 0 ? activeSearchTerms : foundAgreementsList;
+
+			let reportHeadingHtml = '';
+			if (headingTerms.length > 1) {
+				const hasPartialMatch = headingTerms.some(term => {
+					const normTerm = term.toLowerCase();
+					const matchingFound = foundAgreementsList.filter(ag => ag.toLowerCase().includes(normTerm));
+					const hasExactMatch = matchingFound.some(ag => ag.toLowerCase() === normTerm);
+					return matchingFound.length > 0 && !hasExactMatch;
+				});
+
+				const formattedList = headingTerms
+					.map(term => {
+						const normTerm = term.toLowerCase();
+						const matchingFound = foundAgreementsList.filter(ag => ag.toLowerCase().includes(normTerm));
+						const hasExactMatch = matchingFound.some(ag => ag.toLowerCase() === normTerm);
+						const safeTerm = escapeHtml(term);
+
+						if (matchingFound.length > 0 && !hasExactMatch) {
+							return /^\d+$/.test(term)
+								? `частина угоди <span class="highlight-term">№${safeTerm}</span>`
+								: `вираз <span class="highlight-term">"${safeTerm}"</span>`;
+						}
+						return safeTerm;
+					})
+					.join(', ');
+
+				reportHeadingHtml = hasPartialMatch
+					? `Товари по ${formattedList}`
+					: `Товари списані по угодам № ${formattedList}`;
+			} else {
+				const singleTerm = headingTerms[0];
+				const normTerm = singleTerm.toLowerCase();
+				const matchingFound = foundAgreementsList.filter(ag => ag.toLowerCase().includes(normTerm));
+				const hasExactMatch = matchingFound.some(ag => ag.toLowerCase() === normTerm);
+				const isNumericOnly = /^\d+$/.test(singleTerm);
+				const safeTerm = escapeHtml(singleTerm);
+
+				if (matchingFound.length > 0 && !hasExactMatch) {
+					reportHeadingHtml = isNumericOnly
+						? `Товари які містять частину угоди <span class="highlight-term">№${safeTerm}</span>`
+						: `Товари які містять вираз <span class="highlight-term">"${safeTerm}"</span>`;
+				} else {
+					reportHeadingHtml = isNumericOnly
+						? `Товари списані по угоді №${safeTerm}`
+						: `Товари списані по угоді ${safeTerm}`;
+				}
+			}
+
+			// 1. Групуємо по (угода + виконавець), зберігаючи порядок знайдених угод
+			const groupedMap = new Map();
+
+			foundAgreementsList.forEach(ag => {
+				const itemsForAgreement = foundMaterials.filter(m => m.agreement === ag);
+				if (itemsForAgreement.length === 0) return;
+
+				const byCrew = new Map();
+				itemsForAgreement.forEach(item => {
+					const crewKey = item.crewLabel || "Без виконавця";
+					if (!byCrew.has(crewKey)) {
+						byCrew.set(crewKey, []);
+					}
+					byCrew.get(crewKey).push(item);
+				});
+
+				byCrew.forEach((items, crewLabel) => {
+					const groupKey = `${ag}__${crewLabel}`;
+					groupedMap.set(groupKey, {
+						agreement: ag,
+						crewLabel,
+						items
+					});
+				});
+			});
+
+			const groupsArray = Array.from(groupedMap.values());
+
+			// 2. Підбиваємо ідентичні товари по всіх знайдених угодах та архівах
+			const totalsMap = new Map();
+
+			foundMaterials.forEach(m => {
+				const key = `${m.productId}__${m.name}__${m.units}`;
+				if (!totalsMap.has(key)) {
+					totalsMap.set(key, {
+						productId: m.productId,
+						name: m.name,
+						name_short: m.name_short,
+						quantity: 0,
+						units: m.units
+					});
+				}
+				const current = totalsMap.get(key);
+				current.quantity = Number((current.quantity + Number(m.quantity || 0)).toFixed(4));
+			});
+
+			const totalMaterialsArray = Array.from(totalsMap.values());
+
+			// 3. Короткий список по підбитих товарах (без повторів і з підбитою кількістю):
+			const resolveShortLabel = (item) => {
+				const rawShort = item.name_short != null ? String(item.name_short).trim() : '';
+				const isEmptyOrNo = rawShort === '' || rawShort.toLowerCase() === 'no';
+				if (!isEmptyOrNo) return rawShort;
+				return item.name != null ? String(item.name).trim() : '';
+			};
+
+			const shortTotalsMap = new Map();
+
+			totalMaterialsArray.forEach(m => {
+				const labelName = resolveShortLabel(m);
+				if (!labelName) return;
+
+				if (!shortTotalsMap.has(labelName)) {
+					shortTotalsMap.set(labelName, 0);
+				}
+				shortTotalsMap.set(
+					labelName,
+					Number((shortTotalsMap.get(labelName) + Number(m.quantity || 0)).toFixed(4))
+				);
+			});
+
+			const shortNamesText = Array.from(shortTotalsMap.entries())
+				.map(([labelName, qty]) => `${labelName}-${qty}`)
 				.join(', ');
 
-			// 3. Текст для сповіщення
 			const shortListDisplay = shortNamesText || '— (немає товарів для короткого списку)';
 
-			// 4. Копіюємо в буфер обміну та показуємо alert
-			navigator.clipboard.writeText(shortNamesText).then(() => {
-				alert(
-					`📦 Товари списані на угоду №${term}:\n\n` +
-					`${listText}\n\n` +
-					`📋 Короткий список:\n${shortListDisplay}\n\n` +
-					`✅ Короткий список скопійовано в буфер обміну!`
-				);
-			}).catch(() => {
-				prompt("Скопіюйте короткий список (Ctrl+C):", shortNamesText);
-			});
+			// Копіюємо короткий список у буфер обміну
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(shortNamesText).catch(() => { });
+			}
+
+			// 4. Формуємо HTML-звіт з таблицями
+			const currentDate = new Date().toLocaleString('uk-UA');
+			const modeLabel = isSearchAllArchives
+				? "LIVE + ВСІ АРХІВИ"
+				: (isArchiveMode ? "АРХІВ" : "LIVE");
+
+			const notFoundTopHtml = notFoundAgreements.length > 0
+				? `<div class="not-found-top">По цих угодах товарів не списано: ${notFoundAgreements.map(ag => escapeHtml(ag)).join(', ')}</div>`
+				: '';
+
+			const agreementSectionsHtml = groupsArray
+				.map(group => {
+					const titleText = group.crewLabel
+						? `Угода №${escapeHtml(group.agreement)}, ${escapeHtml(group.crewLabel)}`
+						: `Угода №${escapeHtml(group.agreement)}`;
+
+					const rowsHtml = group.items
+						.map(m => `
+						<tr>
+							<td>${escapeHtml(m.date)}</td>
+							<td>${escapeHtml(m.name)}</td>
+							<td style="text-align: right;"><b>${escapeHtml(m.quantity)}</b> ${escapeHtml(m.units)}</td>
+							<td>${escapeHtml(m.comment)}</td>
+						</tr>
+					`)
+						.join('');
+
+					return `
+					<div class="agreement-section">
+						<div class="agreement-title">📄 ${titleText}</div>
+						<table>
+							<thead>
+								<tr>
+									<th style="width: 18%">Дата</th>
+									<th>Товар</th>
+									<th style="width: 15%; text-align: right;">Кількість</th>
+									<th style="width: 25%">Примітка</th>
+								</tr>
+							</thead>
+							<tbody>
+								${rowsHtml}
+							</tbody>
+						</table>
+					</div>
+				`;
+				})
+				.join('');
+
+			const foundAgreementsInlineText = foundAgreementsList.map(ag => escapeHtml(ag)).join(', ');
+
+			const summarySectionHtml = totalMaterialsArray.length > 0
+				? `
+				<div class="summary-section">
+					<div class="summary-title">📊 Підсумок по всіх знайдених угодах</div>
+					<div class="agreements-tags">
+						<b>Угоди, по яких використано матеріали:</b> ${foundAgreementsInlineText}
+					</div>
+					<table>
+						<thead>
+							<tr>
+								<th>Товар</th>
+								<th style="width: 18%; text-align: right;">Загальна кількість</th>
+							</tr>
+						</thead>
+						<tbody>
+							${totalMaterialsArray.map(m => `
+								<tr>
+									<td>${escapeHtml(m.name)}</td>
+									<td style="text-align: right;"><b>${escapeHtml(m.quantity)}</b> ${escapeHtml(m.units)}</td>
+								</tr>
+							`).join('')}
+						</tbody>
+					</table>
+				</div>
+			`
+				: '';
+
+			const reportHtml = `
+			<html>
+			<head>
+				<meta charset="utf-8" />
+				<title>Перевірка угод - ${escapeHtml(headingTerms.join(', '))}</title>
+				<style>
+					body { font-family: sans-serif; padding: 20px; color: #333; }
+					.header { text-align: center; border-bottom: 2px solid #444; margin-bottom: 20px; padding-bottom: 10px; }
+					.highlight-term { color: #e53e3e; font-weight: bold; }
+					.not-found-top { margin: 8px 0; color: #e53e3e; font-weight: bold; }
+					.agreement-section { margin-bottom: 24px; page-break-inside: avoid; }
+					.agreement-title { background: #17a2b8; color: white; padding: 8px 12px; font-weight: bold; border-radius: 4px 4px 0 0; }
+					.summary-section { margin-top: 24px; padding-top: 16px; border-top: 2px dashed #6c757d; page-break-inside: avoid; }
+					.summary-title { background: #2c5282; color: white; padding: 8px 12px; font-weight: bold; border-radius: 4px 4px 0 0; }
+					.agreements-tags { background: #edf2f7; padding: 10px 12px; border: 1px solid #dee2e6; border-top: none; }
+					table { width: 100%; border-collapse: collapse; font-size: 13px; }
+					th, td { border: 1px solid #dee2e6; padding: 8px; text-align: left; }
+					th { background: #f8f9fa; }
+					.short-box { margin-top: 20px; background: #f8f9fa; border: 1px solid #ced4da; border-radius: 4px; padding: 12px; }
+					.short-text { font-family: monospace; font-size: 13px; margin-top: 6px; word-break: break-word; }
+					.copy-btn { margin-top: 8px; padding: 6px 14px; background: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; }
+					.no-print { text-align: center; margin: 20px; }
+					@media print { .no-print, .copy-btn { display: none; } }
+				</style>
+			</head>
+			<body>
+				<div class="header">
+					<h2>📦 ${reportHeadingHtml}</h2>
+					${notFoundTopHtml}
+					<p><b>Режим:</b> ${escapeHtml(modeLabel)} | <b>Дата:</b> ${escapeHtml(currentDate)}</p>
+				</div>
+				${agreementSectionsHtml}
+				${summarySectionHtml}
+				<div class="short-box">
+					<b>📋 Короткий список (скопійовано в буфер обміну):</b>
+					<div class="short-text" id="shortListVal">${escapeHtml(shortListDisplay)}</div>
+					<button class="copy-btn" onclick="navigator.clipboard?.writeText(document.getElementById('shortListVal').innerText)">📋 Скопіювати ще раз</button>
+				</div>
+				<div class="no-print">
+					<button onclick="window.print()" style="padding: 10px 20px; background: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer;">🖨️ Друкувати</button>
+				</div>
+			</body>
+			</html>
+		`;
+
+			const newWindow = window.open("", "_blank", "width=1100,height=850");
+			if (newWindow) {
+				newWindow.document.write(reportHtml);
+				newWindow.document.close();
+			} else {
+				prompt("Вікно заблоковано браузером. Короткий список:", shortNamesText);
+			}
+		} catch (err) {
+			console.error("🛑 Error in handleSearchByAgreement:", err);
+			alert("Помилка: " + err.message);
+		}
+	};;
+
+
+
+	const handleAddObjectAgreement = async () => {
+		const rawName = newObjectName.trim();
+		if (!rawName) {
+			alert("Введіть назву нового об'єкта");
+			return;
+		}
+
+		if (isArchiveMode) {
+			alert("Неможливо додати об'єкт у режимі перегляду архіву.");
+			return;
+		}
+
+		// Додаємо префікс "Об'єкт: ", якщо його ще немає
+		const formattedName = rawName.toLowerCase().startsWith("об'єкт:")
+			? rawName
+			: `Об'єкт: ${rawName}`;
+
+		const currentList = objectAgreements || [];
+
+		// Перевірка на дублікат (без урахування регістру)
+		const exists = currentList.some(
+			item => item.trim().toLowerCase() === formattedName.toLowerCase()
+		);
+
+		if (exists) {
+			alert(`"${formattedName}" вже є у списку!`);
+			setCommonAgreement(formattedName);
+			setNewObjectName('');
+			return;
+		}
+
+		try {
+			const updatedList = [...currentList, formattedName];
+			await firebase.database().ref('settings/objectAgreements').set(updatedList);
+
+			// Одразу підставляємо новий об'єкт у "Загальну угоду" і очищаємо поле
+			setCommonAgreement(formattedName);
+			setNewObjectName('');
+			alert(`✅ Додано: "${formattedName}"`);
+		} catch (err) {
+			console.error("Помилка додавання об'єкта:", err);
+			alert("Помилка при збереженні об'єкта в базу.");
+		}
+	};
+
+	const handleSaveAgreementEdit = async (index) => {
+		const rawName = (editingAgreementValue || '').trim();
+		if (!rawName) {
+			alert("Назва об'єкта не може бути порожньою");
+			return;
+		}
+
+		if (isArchiveMode) {
+			alert("Неможливо редагувати об'єкти в режимі архіву");
+			return;
+		}
+
+		const formattedName = rawName.toLowerCase().startsWith("об'єкт:")
+			? rawName
+			: `Об'єкт: ${rawName}`;
+
+		const currentList = [...(objectAgreements || [])];
+		const oldName = currentList[index];
+
+		// Перевірка на дублікат серед інших елементів
+		const isDuplicate = currentList.some(
+			(item, idx) => idx !== index && item.trim().toLowerCase() === formattedName.toLowerCase()
+		);
+		if (isDuplicate) {
+			alert(`"${formattedName}" вже є у списку!`);
+			return;
+		}
+
+		try {
+			currentList[index] = formattedName;
+			await firebase.database().ref('settings/objectAgreements').set(currentList);
+
+			// Тимчасово вимкнено оновлення записів в історії списань
+			/*
+			if (oldName && oldName !== formattedName && selectedUser && usedMaterialsHistory) {
+				if (window.confirm(`Оновити назву "${oldName}" на "${formattedName}" також у записах історії списань?`)) {
+					const historyUpdates = {};
+					Object.entries(usedMaterialsHistory).forEach(([prodId, logsObj]) => {
+						Object.entries(logsObj || {}).forEach(([logId, logData]) => {
+							if (String(logData?.agreement || '').trim() === oldName) {
+								historyUpdates[`usedMaterialsHistory/${selectedUser}/${prodId}/${logId}/agreement`] = formattedName;
+							}
+						});
+					});
+	
+					if (Object.keys(historyUpdates).length > 0) {
+						await firebase.database().ref().update(historyUpdates);
+						fetchUsedMaterialsHistoryAction(selectedUser);
+					}
+				}
+			}
+			*/
+
+			if (commonAgreement === oldName) setCommonAgreement(formattedName);
+			if (searchAgreement === oldName) setSearchAgreement(formattedName);
+
+			setEditingAgreementIndex(null);
+			setEditingAgreementValue('');
+		} catch (err) {
+			console.error("Помилка редагування об'єкта:", err);
+			alert("Не вдалося зберегти зміни");
+		}
+	};
+
+	const handleDeleteAgreement = async (index) => {
+		if (isArchiveMode) {
+			alert("Неможливо видаляти об'єкти в режимі архіву");
+			return;
+		}
+
+		const currentList = [...(objectAgreements || [])];
+		const targetName = currentList[index];
+		if (!targetName) return;
+
+		if (!window.confirm(`Видалити "${targetName}" зі списку об'єктів?`)) return;
+
+		try {
+			const updatedList = currentList.filter((_, idx) => idx !== index);
+			await firebase.database().ref('settings/objectAgreements').set(updatedList);
+
+			if (editingAgreementIndex === index) {
+				setEditingAgreementIndex(null);
+				setEditingAgreementValue('');
+			}
+		} catch (err) {
+			console.error("Помилка видалення об'єкта:", err);
+			alert("Не вдалося видалити об'єкт");
 		}
 	};
 
@@ -1804,6 +2301,12 @@ const UsedMaterialsTable = ({
 			)}
 
 			<div className={classes.ga_wrapper}>
+				<datalist id="common-agreement-list">
+					{(objectAgreements || []).map((objName) => (
+						<option key={objName} value={objName} />
+					))}
+				</datalist>
+
 				<div className={classes.ga_userHeaderBlock}>
 					<div className={classes.ga_nameDisplay}>
 						👤 Працюємо з: <strong>{displayUserName}</strong>
@@ -1813,6 +2316,7 @@ const UsedMaterialsTable = ({
 						<input
 							ref={inputRef}
 							type="text"
+							list="common-agreement-list"
 							placeholder="Номер для всіх товарів..."
 							value={commonAgreement}
 							onChange={(e) => setCommonAgreement(e.target.value)}
@@ -1826,17 +2330,75 @@ const UsedMaterialsTable = ({
 					<div className={classes.ga_searchRow}>
 						<input
 							type="text"
+							list="common-agreement-list"
 							placeholder="Введіть № угоди..."
 							value={searchAgreement}
 							onChange={(e) => setSearchAgreement(e.target.value)}
 							className={classes.ga_inputField}
 							style={{ flex: '2' }}
 						/>
-						<button onClick={handleSearchByAgreement} className={`${classes.ga_btnBase} ${classes.ga_btnSearch}`}>
-							Знайти товари
+						<button
+							onClick={handleSearchByAgreement}
+							disabled={isLoadingAllArchives}
+							type="button"
+							className={`${classes.ga_btnBase} ${classes.ga_btnSearch}`}
+						>
+							{isLoadingAllArchives ? "⏳ Завантаження архівів..." : "Знайти товари"}
 						</button>
 					</div>
+					<label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '8px', fontSize: '13px', cursor: 'pointer', color: '#4a5568' }}>
+						<input
+							type="checkbox"
+							checked={!!isSearchAllArchives}
+							onChange={(e) => setIsSearchAllArchives?.(e.target.checked)}
+						/>
+						<span>Шукати і в поточних даних, і по всіх архівах (завантажується один раз за сесію)</span>
+					</label>
 				</div>
+
+				{/* НОВИЙ БЛОК ДОДАВАННЯ ОБ'ЄКТА (можна обмежити через {isAdmin && (...)}, якщо треба тільки для адмінів) */}
+				{isAdmin && (
+					<div className={classes.ga_searchBlock}>
+						<label style={{ fontWeight: 'bold', color: '#2d3748' }}>🏗️ Новий об'єкт:</label>
+						<div className={classes.ga_searchRow}>
+							<input
+								type="text"
+								placeholder="Напр.: Кульпарківська 93..."
+								value={newObjectName}
+								onChange={(e) => setNewObjectName(e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key === 'Enter') {
+										e.preventDefault();
+										handleAddObjectAgreement();
+									}
+								}}
+								disabled={isArchiveMode}
+								className={classes.ga_inputField}
+								style={{ flex: '2' }}
+							/>
+							<button
+								type="button"
+								disabled={isArchiveMode}
+								onClick={handleAddObjectAgreement}
+								className={`${classes.ga_btnBase} ${classes.ga_btnGreen}`}
+							>
+								+ Додати об'єкт
+							</button>
+						</div>
+					</div>
+				)}
+
+				{isAdmin && (
+					<div className={classes.ga_rowLayout}>
+						<button
+							type="button"
+							onClick={() => setAgreementsModalOpen(true)}
+							className={`${classes.ga_btnBase} ${classes.ga_btnGrey}`}
+						>
+							🏗️ Керування списком об'єктів ({(objectAgreements || []).length})
+						</button>
+					</div>
+				)}
 
 				<div className={classes.ga_rowLayout}>
 					<button
@@ -1951,6 +2513,7 @@ const UsedMaterialsTable = ({
 										<td className={classes.nameColumn}>
 											<div style={{ fontWeight: '600', fontSize: '14px' }}>{name}</div>
 											<div style={{ fontSize: '10px', color: '#999' }}>ID: {productId}</div>
+
 											<div style={{ fontSize: '10px', color: '#999', marginTop: '2px' }}>
 												Short:{' '}
 												{editingShortId === productId ? (
@@ -2067,8 +2630,15 @@ const UsedMaterialsTable = ({
 															value={inputValues[productId] ?? ""}
 															onChange={e => setInputValues(prev => ({ ...prev, [productId]: e.target.value }))}
 														/>
+														{/* ЗАМІНЕНИЙ ІНПУТ УГОДИ + СПИСОК ОБ'ЄКТІВ */}
+														<datalist id={`agreement-list-${productId}`}>
+															{(objectAgreements || []).map((objName) => (
+																<option key={objName} value={objName} />
+															))}
+														</datalist>
 														<input
 															type="text"
+															list={`agreement-list-${productId}`}
 															placeholder={commonAgreement || "Угода №"}
 															className={classes.inputAgreement}
 															style={{ height: '40px' }}
@@ -2263,6 +2833,137 @@ const UsedMaterialsTable = ({
 					</div>
 				</div>
 			)}
+
+			{/* МОДАЛКА РЕДАГУВАННЯ ОБ'ЄКТІВ */}
+			{agreementsModalOpen && (
+				<div style={{
+					position: 'fixed', top: 0, left: 0, width: '100%', height: '100%',
+					background: 'rgba(0,0,0,0.8)', zIndex: 2000, display: 'flex', justifyContent: 'center', alignItems: 'center',
+					backdropFilter: 'blur(5px)'
+				}}>
+					<div className={classes.modalContentCustom}>
+						<div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', borderBottom: '2px solid #17a2b8', paddingBottom: '10px' }}>
+							<h3 className={classes.modalTitle} style={{ margin: 0, color: '#17a2b8' }}>
+								🏗️ Редагування списку об'єктів
+							</h3>
+							<button
+								onClick={() => { setAgreementsModalOpen(false); setEditingAgreementIndex(null); setEditingAgreementValue(''); }}
+								style={{ background: 'none', border: 'none', fontSize: '24px', cursor: 'pointer', color: '#888' }}
+							>✕</button>
+						</div>
+
+						<div className={classes.historyTableContainer}>
+							<table className={classes.invoiceTable} style={{ width: '100%', borderCollapse: 'collapse' }}>
+								<thead>
+									<tr style={{ background: '#f8f9fa' }}>
+										<th style={{ padding: '12px', textAlign: 'left' }}>Назва об'єкта</th>
+										<th style={{ padding: '12px', textAlign: 'center', width: '120px' }}>Дії</th>
+									</tr>
+								</thead>
+								<tbody>
+									{(objectAgreements || []).length === 0 ? (
+										<tr>
+											<td colSpan="2" style={{ padding: '20px', textAlign: 'center', color: '#666' }}>
+												Список об'єктів порожній
+											</td>
+										</tr>
+									) : (
+										(objectAgreements || []).map((objName, idx) => (
+											<tr key={`${objName}-${idx}`} style={{ borderBottom: '1px solid #eee' }}>
+												<td data-label="Назва об'єкта" style={{ padding: '10px', fontSize: '13px', color: '#333' }}>
+													{editingAgreementIndex === idx ? (
+														<input
+															type="text"
+															value={editingAgreementValue}
+															onChange={(e) => setEditingAgreementValue(e.target.value)}
+															onKeyDown={(e) => {
+																if (e.key === 'Enter') {
+																	e.preventDefault();
+																	handleSaveAgreementEdit(idx);
+																}
+																if (e.key === 'Escape') {
+																	e.preventDefault();
+																	setEditingAgreementIndex(null);
+																	setEditingAgreementValue('');
+																}
+															}}
+															autoFocus
+															style={{
+																width: '100%',
+																maxWidth: '340px',
+																padding: '6px 8px',
+																border: '1px solid #17a2b8',
+																borderRadius: '4px',
+																fontSize: '13px'
+															}}
+														/>
+													) : (
+														<strong>{objName}</strong>
+													)}
+												</td>
+
+												<td data-label="Дії" className={classes.actionsCell}>
+													{editingAgreementIndex === idx ? (
+														<div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
+															<button
+																type="button"
+																className={classes.actionBtn}
+																onClick={() => handleSaveAgreementEdit(idx)}
+																style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '18px' }}
+																title="Зберегти"
+															>✅</button>
+															<button
+																type="button"
+																className={classes.actionBtn}
+																onClick={() => { setEditingAgreementIndex(null); setEditingAgreementValue(''); }}
+																style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '18px' }}
+																title="Скасувати"
+															>❌</button>
+														</div>
+													) : (
+														<div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
+															<button
+																type="button"
+																disabled={isArchiveMode || !isAdmin}
+																className={classes.actionBtn}
+																onClick={() => {
+																	setEditingAgreementIndex(idx);
+																	setEditingAgreementValue(objName);
+																}}
+																style={{ background: 'none', border: 'none', cursor: 'pointer', opacity: 0.7 }}
+																title="Редагувати"
+															>✏️</button>
+															<button
+																type="button"
+																disabled={isArchiveMode || !isAdmin}
+																className={classes.actionBtn}
+																onClick={() => handleDeleteAgreement(idx)}
+																style={{ background: 'none', border: 'none', cursor: 'pointer', opacity: 0.7, color: '#dc3545' }}
+																title="Видалити"
+															>🗑️</button>
+														</div>
+													)}
+												</td>
+											</tr>
+										))
+									)}
+								</tbody>
+							</table>
+						</div>
+
+						<div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '20px' }}>
+							<button
+								type="button"
+								onClick={() => { setAgreementsModalOpen(false); setEditingAgreementIndex(null); setEditingAgreementValue(''); }}
+								className={classes.btnAdd}
+								style={{ width: 'auto', padding: '10px 30px', backgroundColor: '#6c757d' }}
+							>
+								Закрити
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
 		</div>
 	);
 };
@@ -2324,10 +3025,151 @@ const InvoicesPage = ({
 	const [fullArchive, setFullArchive] = useState(null);
 	const [liveDynamicProductIds, setLiveDynamicProductIds] = useState([]); // Сюди підуть ID з Firebase Settings
 	const [liveDynamicUserIds, setLiveDynamicUserIds] = useState([]);
+	const [objectAgreements, setObjectAgreements] = useState([]);
 	const [partnerRemainingStart, setPartnerRemainingStart] = useState({});
 	const [partnerRealRemaining, setPartnerRealRemaining] = useState({});
 	const [globalSearchTerm, setGlobalSearchTerm] = useState("");
 	const isArchiveMode = !!fullArchive;
+
+	const [allArchiveUsedMaterialsHistory, setAllArchiveUsedMaterialsHistory] = useState(null);
+	const [isLoadingAllArchives, setIsLoadingAllArchives] = useState(false);
+	const [isSearchAllArchives, setIsSearchAllArchives] = useState(false);
+
+	const loadAllArchivesUsedMaterialsHistory = async () => {
+		if (allArchiveUsedMaterialsHistory) {
+			return allArchiveUsedMaterialsHistory;
+		}
+
+		setIsLoadingAllArchives(true);
+		try {
+			const snapshot = await firebase.database().ref('archive').once('value');
+			const archiveRoot = snapshot.val() || {};
+
+			const mergedHistory = {};
+			let entryCounter = 0;
+
+			Object.entries(archiveRoot).forEach(([monthKey, monthSnapshots]) => {
+				if (!monthSnapshots || typeof monthSnapshots !== 'object') return;
+
+				Object.entries(monthSnapshots).forEach(([snapshotKey, snapshotData]) => {
+					const historyByUser = snapshotData?.usedMaterialsHistoryHistory;
+					if (!historyByUser || typeof historyByUser !== 'object') return;
+
+					Object.entries(historyByUser).forEach(([uId, userProducts]) => {
+						if (!userProducts || typeof userProducts !== 'object') return;
+
+						if (!mergedHistory[uId]) {
+							mergedHistory[uId] = {};
+						}
+
+						Object.entries(userProducts).forEach(([productId, logsObj]) => {
+							if (!logsObj || typeof logsObj !== 'object') return;
+
+							if (!mergedHistory[uId][productId]) {
+								mergedHistory[uId][productId] = {};
+							}
+
+							Object.entries(logsObj).forEach(([logKey, logData]) => {
+								if (!logData || typeof logData !== 'object') return;
+								const uniqueKey = `${monthKey}_${snapshotKey}_${logKey}_${entryCounter++}`;
+								mergedHistory[uId][productId][uniqueKey] = {
+									...logData,
+									_archiveSource: `${monthKey} (${snapshotKey.replace('_', ' ')})`
+								};
+							});
+						});
+					});
+				});
+			});
+
+			setAllArchiveUsedMaterialsHistory(mergedHistory);
+			return mergedHistory;
+		} catch (err) {
+			console.error("Помилка завантаження всіх архівів:", err);
+			throw err;
+		} finally {
+			setIsLoadingAllArchives(false);
+		}
+	};
+
+	const [allArchiveInvoicesBundle, setAllArchiveInvoicesBundle] = useState(null);
+
+	const loadAllArchivesInvoicesAndReturns = async () => {
+		if (allArchiveInvoicesBundle) {
+			return allArchiveInvoicesBundle;
+		}
+
+		setIsLoadingAllArchives(true);
+		try {
+			const snapshot = await firebase.database().ref('archive').once('value');
+			const archiveRoot = snapshot.val() || {};
+			console.log("🗂️ Місяці в archive:", Object.keys(archiveRoot));
+
+			const archivedInvoices = [];
+			const archivedReturns = [];
+
+			Object.entries(archiveRoot).forEach(([monthKey, monthSnapshots]) => {
+				if (!monthSnapshots || typeof monthSnapshots !== 'object') return;
+
+				Object.entries(monthSnapshots).forEach(([snapshotKey, snapshotData]) => {
+					if (!snapshotData || typeof snapshotData !== 'object') return;
+					console.log(`📸 Знімок ${monthKey}/${snapshotKey} ключі:`, Object.keys(snapshotData));
+
+					const sourceLabel = `${monthKey} (${snapshotKey.replace('_', ' ')})`;
+
+					const extractOrdersByCustomer = (branchData, targetArray) => {
+						if (!branchData || typeof branchData !== 'object') return;
+
+						Object.entries(branchData).forEach(([custKey, ordersMap]) => {
+							if (!ordersMap || typeof ordersMap !== 'object') return;
+
+							const ordersList = Array.isArray(ordersMap)
+								? ordersMap
+								: Object.entries(ordersMap).map(([ordKey, ordVal]) => ({
+									id: ordVal?.id || ordKey,
+									idOrderHistory: ordVal?.idOrderHistory || ordKey,
+									...(typeof ordVal === 'object' ? ordVal : {})
+								}));
+
+							ordersList.forEach(entry => {
+								if (!entry || typeof entry !== 'object') return;
+								const resolvedCustomerId = entry.customerId ?? entry.userId ?? custKey;
+								targetArray.push({
+									...entry,
+									customerId: String(resolvedCustomerId),
+									_archiveSource: entry._archiveSource || sourceLabel
+								});
+							});
+						});
+					};
+
+					extractOrdersByCustomer(snapshotData.invoicesHistory, archivedInvoices);
+					extractOrdersByCustomer(snapshotData.invoicesReturnHistory, archivedReturns);
+					extractOrdersByCustomer(snapshotData.invoices, archivedInvoices);
+					extractOrdersByCustomer(snapshotData.invoicesReturn, archivedReturns);
+				});
+			});
+
+			console.log("📦 Підсумок архівних замовлень:", {
+				invoices: archivedInvoices.length,
+				returns: archivedReturns.length
+			});
+
+			const bundle = {
+				invoices: archivedInvoices,
+				returns: archivedReturns
+			};
+
+			setAllArchiveInvoicesBundle(bundle);
+			return bundle;
+		} catch (err) {
+			console.error("❌ Помилка завантаження архівних замовлень:", err);
+			alert("Помилка при завантаженні архівів: " + err.message);
+			return { invoices: [], returns: [] };
+		} finally {
+			setIsLoadingAllArchives(false);
+		}
+	};
 
 	const invoices = useMemo(() => {
 		if (isArchiveMode) {
@@ -2656,20 +3498,25 @@ const InvoicesPage = ({
 
 	}, [hasAccount, isArchiveMode, fetchAllInvoices, fetchAllInvoicesReturn, fetchAllUsedMaterialsHistoryAction]);
 
-	const handlePrintMaterialGlobalSearch = (searchQuery) => {
+	const handlePrintMaterialGlobalSearch = async (searchQuery) => {
 		try {
-			// 1. Перевірка вхідних даних
-			const localInvoices = allInvoices || [];
-			const localReturns = allInvoicesReturn || [];
-			const localCustomers = customers || [];
-
 			if (!searchQuery || searchQuery.trim() === "") return alert("Введіть назву товару");
+
+			let localInvoices = allInvoices || [];
+			let localReturns = allInvoicesReturn || [];
+			const localCustomers = customers || [];
 
 			const query = searchQuery.toLowerCase().trim();
 			const currentDate = new Date().toLocaleString('uk-UA');
-			const modeTitle = isArchiveMode ? "АРХІВ" : "ПОТОЧНІ ДАНІ";
+			let modeTitle = isArchiveMode ? "АРХІВ" : "ПОТОЧНІ ДАНІ";
 
-			// ЛОГ 1: Загальна кількість даних перед початком
+			if (isSearchAllArchives && typeof loadAllArchivesInvoicesAndReturns === 'function') {
+				const archivedBundle = await loadAllArchivesInvoicesAndReturns();
+				localInvoices = [...localInvoices, ...(archivedBundle?.invoices || [])];
+				localReturns = [...localReturns, ...(archivedBundle?.returns || [])];
+				modeTitle = "LIVE + ВСІ АРХІВИ";
+			}
+
 			console.log("--- КРОК 1: ЗАПУСК ПОШУКУ ---", {
 				пошуковийЗапит: query,
 				режим: modeTitle,
@@ -2680,24 +3527,20 @@ const InvoicesPage = ({
 
 			const resultsByUser = {};
 
-			// Об'єднуємо всі транзакції
 			const allTransactions = [
 				...localInvoices.map(inv => ({ ...inv, _isReturn: false })),
 				...localReturns.map(ret => ({ ...ret, _isReturn: true }))
 			];
 
-			// ЛОГ 2: Об'єднаний масив
 			console.log("--- КРОК 2: ОБ'ЄДНАНИЙ МАСИВ ---", {
 				всьогоТранзакцій: allTransactions.length
 			});
 
-			allTransactions.forEach((trans, index) => {
-				// Перевірка наявності товарів у різних форматах (items або orderData)
+			allTransactions.forEach((trans) => {
 				const items = Array.isArray(trans.items)
 					? trans.items
 					: Object.values(trans.orderData || {});
 
-				// Фільтруємо товари, що збігаються з запитом
 				const matchedItems = items.filter(it => it.name?.toLowerCase().includes(query));
 
 				if (matchedItems.length > 0) {
@@ -2705,7 +3548,6 @@ const InvoicesPage = ({
 					const userObj = localCustomers.find(c => String(c.id) === uId);
 					const userName = userObj ? userObj.name : `Екіпаж ID: ${uId}`;
 
-					// ЛОГ 3: Знайдено збіг (виводимо перші кілька для економії місця в консолі)
 					if (Object.keys(resultsByUser).length < 5) {
 						console.log(`Знайдено у: ${userName}`, {
 							orderId: trans.idOrderHistory || trans.id,
@@ -2722,7 +3564,6 @@ const InvoicesPage = ({
 				}
 			});
 
-			// ЛОГ 4: Фінальний результат групування
 			console.log("--- КРОК 3: РЕЗУЛЬТАТИ ---", {
 				знайденоДляКористувачів: Object.keys(resultsByUser).length,
 				саміКористувачі: Object.keys(resultsByUser)
@@ -2732,7 +3573,6 @@ const InvoicesPage = ({
 				return alert(`Нічого не знайдено для "${searchQuery}" у режимі ${modeTitle}`);
 			}
 
-			// 2. ФОРМУВАННЯ HTML (без змін, як у робочій версії)
 			let reportHtml = `
             <html>
             <head>
@@ -2740,7 +3580,7 @@ const InvoicesPage = ({
                 <style>
                     body { font-family: 'Segoe UI', sans-serif; padding: 20px; color: #333; }
                     .header { text-align: center; border-bottom: 3px solid #17a2b8; margin-bottom: 20px; padding-bottom: 10px; }
-                    .mode-badge { background: ${isArchiveMode ? '#e67e22' : '#27ae60'}; color: white; padding: 2px 8px; border-radius: 10px; font-size: 13px; }
+                    .mode-badge { background: ${isSearchAllArchives ? '#2c5282' : (isArchiveMode ? '#e67e22' : '#27ae60')}; color: white; padding: 2px 8px; border-radius: 10px; font-size: 13px; }
                     .user-section { margin-bottom: 40px; border: 1px solid #ccc; border-radius: 8px; overflow: hidden; page-break-inside: avoid; }
                     .user-header { background: #17a2b8; color: white; padding: 10px 15px; font-size: 18px; font-weight: bold; }
                     table { width: 100%; border-collapse: collapse; background: white; }
@@ -2783,6 +3623,7 @@ const InvoicesPage = ({
 					const orderComment = trans.orderComment || trans.comment || "";
 					const itemsCount = trans.matchedItems.length;
 					const totalRows = itemsCount + (orderComment ? 1 : 0);
+					const archiveNote = trans._archiveSource ? ` [Архів: ${trans._archiveSource}]` : "";
 
 					trans.matchedItems.forEach((item, idx) => {
 						const q = Number(item.quantity || 0);
@@ -2796,7 +3637,7 @@ const InvoicesPage = ({
                             </td>` : ''}
                             <td>
                                 <b>${item.name}</b>
-                                ${item.comment ? `<div style="color: #d35400; font-size: 11px;">📝 ${item.comment}</div>` : ''}
+                                ${(item.comment || archiveNote) ? `<div style="color: #d35400; font-size: 11px;">📝 ${item.comment || ''}${archiveNote}</div>` : ''}
                             </td>
                             <td style="text-align: right; ${isRet ? 'color: red; font-weight: bold;' : ''}">
                                 ${displayQ} ${item.units || ''}
@@ -2846,21 +3687,60 @@ const InvoicesPage = ({
 		}
 	};
 
-	const handlePrintObjectsAgreementsReport = () => { // Прибрали async для стабільності window.open
+	const handlePrintObjectsAgreementsReport = async () => {
 		try {
 			console.log("--- 🚀 START GLOBAL OBJECTS REPORT GENERATION ---");
 
-			// Використовуємо глобальну історію (архів або реалтайм)
-			const historyData = allUsedMaterialsHistory || {};
 			const productsList = stock || [];
 			const customersList = customers || [];
 
-			if (Object.keys(historyData).length === 0) {
+			const mergeHistorySources = (baseHistory = {}, extraHistory = {}) => {
+				const merged = {};
+				let idx = 0;
+
+				const appendSource = (sourceObj, fallbackTag = "") => {
+					if (!sourceObj || typeof sourceObj !== 'object') return;
+
+					Object.entries(sourceObj).forEach(([uId, userProducts]) => {
+						if (!userProducts || typeof userProducts !== 'object') return;
+						if (!merged[uId]) merged[uId] = {};
+
+						Object.entries(userProducts).forEach(([productId, logsObj]) => {
+							if (!logsObj || typeof logsObj !== 'object') return;
+							if (!merged[uId][productId]) merged[uId][productId] = {};
+
+							Object.entries(logsObj).forEach(([logKey, logData]) => {
+								if (!logData || typeof logData !== 'object') return;
+								const uniqueKey = `${logKey}_${fallbackTag}_${idx++}`;
+								merged[uId][productId][uniqueKey] = {
+									...logData,
+									_archiveSource: logData._archiveSource || fallbackTag
+								};
+							});
+						});
+					});
+				};
+
+				appendSource(baseHistory, "LIVE");
+				appendSource(extraHistory, "АРХІВ");
+
+				return merged;
+			};
+
+			let historyData = allUsedMaterialsHistory || {};
+			let modeTitle = isArchiveMode ? "АРХІВ" : "ПОТОЧНІ ДАНІ";
+
+			if (isSearchAllArchives && typeof loadAllArchivesUsedMaterialsHistory === 'function') {
+				const archiveHistory = await loadAllArchivesUsedMaterialsHistory();
+				historyData = mergeHistorySources(historyData, archiveHistory || {});
+				modeTitle = "LIVE + ВСІ АРХІВИ";
+			}
+
+			if (!historyData || Object.keys(historyData).length === 0) {
 				return alert(isArchiveMode ? "Архів порожній або ще завантажується..." : "Дані про списання відсутні.");
 			}
 
 			const currentDate = new Date().toLocaleString('uk-UA');
-			const modeTitle = isArchiveMode ? "АРХІВ" : "ПОТОЧНІ ДАНІ";
 
 			// 1. ГРУПУВАННЯ ДАНИХ: Екіпаж -> Угода -> Товари/Події
 			const resultsByCrew = {};
@@ -2895,11 +3775,13 @@ const InvoicesPage = ({
 
 							if (!agreementsMap[agreement]) agreementsMap[agreement] = [];
 
+							const archiveNote = log._archiveSource ? ` [Архів: ${log._archiveSource}]` : "";
+
 							agreementsMap[agreement].push({
 								name,
 								quantity: Number(log.value || 0),
 								units,
-								comment: log.comment || "",
+								comment: `${log.comment || ""}${archiveNote}`.trim(),
 								date: log.createdAt
 									? new Date(log.createdAt).toLocaleString("uk-UA", { day: '2-digit', month: '2-digit', year: '2-digit' })
 									: "---"
@@ -2927,7 +3809,7 @@ const InvoicesPage = ({
                 body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 20px; color: #333; line-height: 1.4; }
                 .header { text-align: center; border-bottom: 3px solid #4a90e2; margin-bottom: 25px; padding-bottom: 10px; }
                 .header h2 { margin: 5px 0; color: #2c3e50; }
-                .mode-badge { background: ${isArchiveMode ? '#e67e22' : '#27ae60'}; color: white; padding: 3px 10px; border-radius: 12px; font-size: 14px; vertical-align: middle; }
+                .mode-badge { background: ${isSearchAllArchives ? '#2c5282' : (isArchiveMode ? '#e67e22' : '#27ae60')}; color: white; padding: 3px 10px; border-radius: 12px; font-size: 14px; vertical-align: middle; }
                 
                 .user-section { margin-bottom: 35px; border: 1px solid #dee2e6; border-radius: 6px; overflow: hidden; page-break-inside: avoid; box-shadow: 0 2px 5px rgba(0,0,0,0.05); }
                 .user-header { background: #4a90e2; color: white; padding: 12px 15px; font-size: 18px; font-weight: bold; }
@@ -3028,25 +3910,61 @@ const InvoicesPage = ({
 		}
 	};
 
-	const handlePrintUsedMaterialGlobalSearch = (searchQuery) => {
+	const handlePrintUsedMaterialGlobalSearch = async (searchQuery) => {
 		try {
-			// allUsedMaterialsHistory автоматично підтягне архів або реалтайм завдяки вашому useMemo
-			const historyData = allUsedMaterialsHistory || {};
-			const productsList = stock || [];
-			const customersList = customers || [];
-
 			if (!searchQuery || searchQuery.trim() === "") return alert("Введіть назву товару");
-
-			// Перевірка на наявність даних (важливо для архіву, що вантажиться)
-			if (Object.keys(historyData).length === 0) {
-				return alert(isArchiveMode ? "Архів порожній або ще завантажується..." : "Дані про списання відсутні.");
-			}
 
 			const query = searchQuery.toLowerCase().trim();
 			const currentDate = new Date().toLocaleString('uk-UA');
-			const modeTitle = isArchiveMode ? "АРХІВ" : "ПОТОЧНІ ДАНІ";
+			const productsList = stock || [];
+			const customersList = customers || [];
 
-			// 1. ГРУПУВАННЯ ДАНИХ ЗА ПРАЦІВНИКОМ
+			const mergeHistorySources = (baseHistory = {}, extraHistory = {}) => {
+				const merged = {};
+				let idx = 0;
+
+				const appendSource = (sourceObj, fallbackTag = "") => {
+					if (!sourceObj || typeof sourceObj !== 'object') return;
+
+					Object.entries(sourceObj).forEach(([uId, userProducts]) => {
+						if (!userProducts || typeof userProducts !== 'object') return;
+						if (!merged[uId]) merged[uId] = {};
+
+						Object.entries(userProducts).forEach(([productId, logsObj]) => {
+							if (!logsObj || typeof logsObj !== 'object') return;
+							if (!merged[uId][productId]) merged[uId][productId] = {};
+
+							Object.entries(logsObj).forEach(([logKey, logData]) => {
+								if (!logData || typeof logData !== 'object') return;
+								const uniqueKey = `${logKey}_${fallbackTag}_${idx++}`;
+								merged[uId][productId][uniqueKey] = {
+									...logData,
+									_archiveSource: logData._archiveSource || fallbackTag
+								};
+							});
+						});
+					});
+				};
+
+				appendSource(baseHistory, "LIVE");
+				appendSource(extraHistory, "АРХІВ");
+
+				return merged;
+			};
+
+			let historyData = allUsedMaterialsHistory || {};
+			let modeTitle = isArchiveMode ? "АРХІВ" : "ПОТОЧНІ ДАНІ";
+
+			if (isSearchAllArchives && typeof loadAllArchivesUsedMaterialsHistory === 'function') {
+				const archiveHistory = await loadAllArchivesUsedMaterialsHistory();
+				historyData = mergeHistorySources(historyData, archiveHistory || {});
+				modeTitle = "LIVE + ВСІ АРХІВИ";
+			}
+
+			if (!historyData || Object.keys(historyData).length === 0) {
+				return alert(isArchiveMode ? "Архів порожній або ще завантажується..." : "Дані про списання відсутні.");
+			}
+
 			const resultsByUser = {};
 
 			Object.keys(historyData).forEach(uId => {
@@ -3057,7 +3975,6 @@ const InvoicesPage = ({
 				Object.keys(userProducts).forEach(prodId => {
 					const prodInfo = productsList.find(p => String(p.productId || p.id) === String(prodId));
 
-					// Перевіряємо, чи назва товару відповідає запиту
 					if (prodInfo?.name?.toLowerCase().includes(query)) {
 						if (!resultsByUser[userName]) {
 							resultsByUser[userName] = {};
@@ -3082,7 +3999,6 @@ const InvoicesPage = ({
 				return alert(`Нічого не знайдено для "${searchQuery}" у вибраному режимі (${modeTitle})`);
 			}
 
-			// 2. ФОРМУВАННЯ HTML ДЛЯ POPUP-ВІКНА
 			let reportHtml = `
             <html>
             <head>
@@ -3091,7 +4007,7 @@ const InvoicesPage = ({
                     body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 20px; color: #333; line-height: 1.4; }
                     .header { text-align: center; border-bottom: 3px solid #4a90e2; margin-bottom: 25px; padding-bottom: 10px; }
                     .header h2 { margin: 5px 0; color: #2c3e50; }
-                    .mode-badge { background: ${isArchiveMode ? '#e67e22' : '#27ae60'}; color: white; padding: 3px 10px; border-radius: 12px; font-size: 14px; vertical-align: middle; }
+                    .mode-badge { background: ${isSearchAllArchives ? '#2c5282' : (isArchiveMode ? '#e67e22' : '#27ae60')}; color: white; padding: 3px 10px; border-radius: 12px; font-size: 14px; vertical-align: middle; }
                     
                     .user-section { margin-bottom: 35px; border: 1px solid #dee2e6; border-radius: 6px; overflow: hidden; page-break-inside: avoid; box-shadow: 0 2px 5px rgba(0,0,0,0.05); }
                     .user-header { background: #4a90e2; color: white; padding: 12px 15px; font-size: 18px; font-weight: bold; }
@@ -3119,7 +4035,6 @@ const InvoicesPage = ({
                 </div>
         `;
 
-			// Додаємо дані працівників (сортуємо за алфавітом)
 			Object.keys(resultsByUser).sort().forEach(userName => {
 				reportHtml += `<div class="user-section"><div class="user-header">👤 Майстер: ${userName}</div>`;
 
@@ -3128,18 +4043,18 @@ const InvoicesPage = ({
 					const data = userMaterials[prodId];
 					let total = 0;
 
-					// Сортуємо події від нових до старих
 					const rows = data.events
 						.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
 						.map(e => {
 							const val = Number(e.value || 0);
 							total += val;
+							const archiveTag = e._archiveSource ? ` [Архів: ${e._archiveSource}]` : "";
 							return `
                             <tr>
                                 <td style="width: 20%">${e.createdAt ? new Date(e.createdAt).toLocaleString("uk-UA") : "---"}</td>
                                 <td style="width: 25%">${e.agreement || "—"}</td>
                                 <td style="width: 20%"><b>${val}</b> ${data.units}</td>
-                                <td><small>${e.comment || ""}</small></td>
+                                <td><small>${e.comment || ""}${archiveTag}</small></td>
                             </tr>
                         `;
 						}).join('');
@@ -3174,7 +4089,6 @@ const InvoicesPage = ({
             </html>
         `;
 
-			// 3. ВІДКРИТТЯ POPUP
 			const winWidth = 1100;
 			const winHeight = 850;
 			const left = (window.screen.width / 2) - (winWidth / 2);
@@ -3195,8 +4109,6 @@ const InvoicesPage = ({
 			alert("Сталася помилка при формуванні звіту. Перевірте консоль.");
 		}
 	};
-
-
 
 	const handleCustomerChange = (e) => {
 		const userId = e.target.value;
@@ -3301,22 +4213,50 @@ const InvoicesPage = ({
 	useEffect(() => {
 		const settingsRef = firebase.database().ref('settings');
 
+		const initialProducts = [104, 123, 121, 122, 120, 119, 103, 124, 118, 117, 125, 132, 126, 108, 116, 112, 109, 114, 113, 115, 110, 111, 130, 129, 131, 128, 150, 153, 152, 151, 149, 148, 147, 156, 157, 158, 159, 160, 161];
+		const initialClients = [7, 128, 129, 130, 136, 139, 140, 143, 150, 151, 153, 155, 156, 160, 161];
+		const initialObjectAgreements = [
+			"Об'єкт: Медової печери 39б",
+			"Об'єкт: Пасічна 62б",
+			"Об'єкт: Пасічна 62в",
+			"Об'єкт: Горішня",
+			"Об'єкт: Соняшникова-Аурум",
+			"Об'єкт: Вернадського 42",
+			"Об'єкт: Ткацька 21а",
+			"Об'єкт: Ліцей Пасічна 68",
+		];
+
 		settingsRef.on('value', (snapshot) => {
 			const data = snapshot.val();
-			const initialProducts = [104, 123, 121, 122, 120, 119, 103, 124, 118, 117, 125, 132, 126, 108, 116, 112, 109, 114, 113, 115, 110, 111, 130, 129, 131, 128, 150, 153, 152, 151, 149, 148, 147, 156, 157, 158, 159, 160, 161];
-			const initialClients = [7, 128, 129, 130, 136, 139, 140, 143, 150, 151, 153, 155, 156, 160, 161];
 
-			if (!snapshot.exists() || !data?.clientsForWorkOrders) {
+			// Якщо немає settings або якогось із полів — записуємо дефолтні значення
+			if (
+				!snapshot.exists() ||
+				!data?.clientsForWorkOrders ||
+				!data?.productsForWorkOrders ||
+				!data?.objectAgreements
+			) {
 				settingsRef.update({
 					clientsForWorkOrders: data?.clientsForWorkOrders || initialClients,
-					productsForWorkOrders: data?.productsForWorkOrders || initialProducts
+					productsForWorkOrders: data?.productsForWorkOrders || initialProducts,
+					objectAgreements: data?.objectAgreements || initialObjectAgreements,
 				});
 			}
 
 			if (data) {
-				if (data.productsForWorkOrders) setLiveDynamicProductIds(data.productsForWorkOrders);
-				// Додаємо оновлення стейту клієнтів
-				if (data.clientsForWorkOrders) setLiveDynamicUserIds(data.clientsForWorkOrders);
+				if (data.productsForWorkOrders) {
+					setLiveDynamicProductIds(data.productsForWorkOrders);
+				}
+				if (data.clientsForWorkOrders) {
+					setLiveDynamicUserIds(data.clientsForWorkOrders);
+				}
+				if (data.objectAgreements) {
+					// У Firebase масив може повернутися як масив або як об'єкт (наприклад, { 0: "...", 1: "..." })
+					const normalizedAgreements = Array.isArray(data.objectAgreements)
+						? data.objectAgreements
+						: Object.values(data.objectAgreements);
+					setObjectAgreements(normalizedAgreements);
+				}
 			}
 		});
 
@@ -4240,14 +5180,14 @@ const InvoicesPage = ({
 								padding: '10px',
 								flex: '1 1 300px',
 								minWidth: '200px',
-								maxWidth: '100%', // Щоб не виходило за межі екрану
+								maxWidth: '100%',
 								borderRadius: '5px',
 								border: '1px solid #ced4da',
 								fontSize: '14px',
 								outline: 'none',
 								height: '42px',
-								appearance: 'auto', // Гарантує стандартний вигляд зі стрілкою та скролом
-								overflowY: 'auto'   // Дозволяє внутрішній скрол, якщо браузер це підтримує для select
+								appearance: 'auto',
+								overflowY: 'auto'
 							}}
 						>
 							<option value="">-- Оберіть матеріал зі списку --</option>
@@ -4268,57 +5208,59 @@ const InvoicesPage = ({
 						{/* Кнопка 1: Замовлення */}
 						<button
 							onClick={() => handlePrintMaterialGlobalSearch(globalSearchTerm)}
-							disabled={!globalSearchTerm}
+							disabled={!globalSearchTerm || isLoadingAllArchives}
 							style={{
 								padding: '10px 20px',
-								flex: '1 1 200px', // Розтягується на всю ширину на мобілках
-								background: globalSearchTerm ? '#17a2b8' : '#ccc',
+								flex: '1 1 200px',
+								background: (!globalSearchTerm || isLoadingAllArchives) ? '#ccc' : '#17a2b8',
 								color: '#fff',
 								border: 'none',
 								borderRadius: '5px',
-								cursor: globalSearchTerm ? 'pointer' : 'default',
+								cursor: (!globalSearchTerm || isLoadingAllArchives) ? 'default' : 'pointer',
 								fontWeight: 'bold',
 								transition: '0.3s',
 								height: '42px',
 								whiteSpace: 'nowrap'
 							}}
 						>
-							📦 Пошук в замовленнях
+							{isLoadingAllArchives ? "⏳ Завантаження архівів..." : "📦 Пошук в замовленнях"}
 						</button>
 
 						{/* Кнопка 2: Списання */}
 						<button
 							onClick={() => handlePrintUsedMaterialGlobalSearch(globalSearchTerm)}
-							disabled={!globalSearchTerm}
+							disabled={!globalSearchTerm || isLoadingAllArchives}
 							style={{
 								padding: '10px 20px',
-								flex: '1 1 200px', // Розтягується на всю ширину на мобілках
-								background: globalSearchTerm ? '#6c757d' : '#ccc',
+								flex: '1 1 200px',
+								background: (!globalSearchTerm || isLoadingAllArchives) ? '#ccc' : '#6c757d',
 								color: '#fff',
 								border: 'none',
 								borderRadius: '5px',
-								cursor: globalSearchTerm ? 'pointer' : 'default',
+								cursor: (!globalSearchTerm || isLoadingAllArchives) ? 'default' : 'pointer',
 								fontWeight: 'bold',
 								transition: '0.3s',
 								height: '42px',
 								whiteSpace: 'nowrap'
 							}}
 						>
-							🔨 Пошук списань (об'єкти)
+							{isLoadingAllArchives ? "⏳ Завантаження архівів..." : "🔨 Пошук списань (об'єкти)"}
 						</button>
 
 						<button
+							type="button"
+							disabled={isLoadingAllArchives}
 							onClick={() => {
 								handlePrintObjectsAgreementsReport();
 							}}
 							style={{
 								padding: '10px 20px',
-								flex: '1 1 200px', // Розтягується на всю ширину на мобілках
-								background: globalSearchTerm ? '#17a2b8' : '#ccc',
+								flex: '1 1 200px',
+								background: isLoadingAllArchives ? '#ccc' : '#6c757d',
 								color: '#fff',
 								border: 'none',
 								borderRadius: '5px',
-								cursor: globalSearchTerm ? 'pointer' : 'default',
+								cursor: isLoadingAllArchives ? 'default' : 'pointer',
 								fontWeight: 'bold',
 								transition: '0.3s',
 								height: '42px',
@@ -4326,7 +5268,7 @@ const InvoicesPage = ({
 							}}
 							className={`${classes.ga_btnBase} ${classes.ga_btnGrey}`}
 						>
-							📋 Звіт по всіх об'єктах
+							{isLoadingAllArchives ? "⏳ Завантаження архівів..." : "📋 Звіт по всіх об'єктах"}
 						</button>
 
 						{/* Кнопка скидання */}
@@ -4334,7 +5276,7 @@ const InvoicesPage = ({
 							<button
 								onClick={() => setGlobalSearchTerm("")}
 								style={{
-									flex: '1 1 100%', // На мобілках скидання буде окремим рядком знизу (опціонально)
+									flex: '1 1 100%',
 									textAlign: 'center',
 									background: 'none',
 									border: 'none',
@@ -4348,8 +5290,27 @@ const InvoicesPage = ({
 							</button>
 						)}
 					</div>
-				</div>
 
+					{/* Чекбокс пошуку в LIVE + усіх архівах */}
+					<label
+						style={{
+							display: 'inline-flex',
+							alignItems: 'center',
+							gap: '6px',
+							marginTop: '10px',
+							fontSize: '13px',
+							cursor: 'pointer',
+							color: '#4a5568'
+						}}
+					>
+						<input
+							type="checkbox"
+							checked={!!isSearchAllArchives}
+							onChange={(e) => setIsSearchAllArchives(e.target.checked)}
+						/>
+						<span>Шукати і в поточних даних, і по всіх архівах (завантажується один раз за сесію)</span>
+					</label>
+				</div>
 			)}
 
 			{selectedUser && (
@@ -4364,6 +5325,12 @@ const InvoicesPage = ({
 						invoicesSummary={invoicesSummary}
 						usedMaterials={usedMaterials}
 						usedMaterialsHistory={usedMaterialsHistory}
+						allUsedMaterialsHistory={allUsedMaterialsHistory}
+						allArchiveUsedMaterialsHistory={allArchiveUsedMaterialsHistory}
+						isLoadingAllArchives={isLoadingAllArchives}
+						isSearchAllArchives={isSearchAllArchives}
+						setIsSearchAllArchives={setIsSearchAllArchives}
+						onLoadAllArchives={loadAllArchivesUsedMaterialsHistory}
 						fetchUsedMaterials={fetchUsedMaterials}
 						addUsedMaterial={addUsedMaterial}
 						stock={currentStock}
@@ -4374,6 +5341,7 @@ const InvoicesPage = ({
 						dynamicProductIds={dynamicProductIds} // Передаємо "розумну" змінну (з useMemo)
 						dynamicUserIds={dynamicUserIds} // Передаємо "розумну" змінну (з useMemo)
 						setLiveDynamicProductIds={setLiveDynamicProductIds} // Передаємо функцію-сеттер
+						objectAgreements={objectAgreements}
 						setLiveDynamicUserIds={setLiveDynamicUserIds} // Передаємо функцію-сеттер
 						isArchiveMode={isArchiveMode}
 						isVisible={visibleTables.usedMaterials}
