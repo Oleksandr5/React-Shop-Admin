@@ -1126,6 +1126,11 @@ const UsedMaterialsTable = ({
 				return foundAgreementsList.some(foundAg => foundAg.toLowerCase().includes(normItem));
 			});
 
+			// Усі перевірені угоди для <title> вікна та верхнього рядка "Перевірка угод:"
+			const titleTermsText = agreementsList.join(', ');
+			const checkedAgreementsTopHtml = `<div class="checked-agreements-top"><b>Перевірка угод:</b> ${escapeHtml(titleTermsText)}</div>`;
+
+			// Для <h2> залишаємо лише ті угоди, по яких є списання
 			const headingTerms = activeSearchTerms.length > 0 ? activeSearchTerms : foundAgreementsList;
 
 			let reportHeadingHtml = '';
@@ -1275,33 +1280,33 @@ const UsedMaterialsTable = ({
 
 					const rowsHtml = group.items
 						.map(m => `
-						<tr>
-							<td>${escapeHtml(m.date)}</td>
-							<td>${escapeHtml(m.name)}</td>
-							<td style="text-align: right;"><b>${escapeHtml(m.quantity)}</b> ${escapeHtml(m.units)}</td>
-							<td>${escapeHtml(m.comment)}</td>
-						</tr>
-					`)
+					<tr>
+						<td>${escapeHtml(m.date)}</td>
+						<td>${escapeHtml(m.name)}</td>
+						<td style="text-align: right;"><b>${escapeHtml(m.quantity)}</b> ${escapeHtml(m.units)}</td>
+						<td>${escapeHtml(m.comment)}</td>
+					</tr>
+				`)
 						.join('');
 
 					return `
-					<div class="agreement-section">
-						<div class="agreement-title">📄 ${titleText}</div>
-						<table>
-							<thead>
-								<tr>
-									<th style="width: 18%">Дата</th>
-									<th>Товар</th>
-									<th style="width: 15%; text-align: right;">Кількість</th>
-									<th style="width: 25%">Примітка</th>
-								</tr>
-							</thead>
-							<tbody>
-								${rowsHtml}
-							</tbody>
-						</table>
-					</div>
-				`;
+				<div class="agreement-section">
+					<div class="agreement-title">📄 ${titleText}</div>
+					<table>
+						<thead>
+							<tr>
+								<th style="width: 18%">Дата</th>
+								<th>Товар</th>
+								<th style="width: 15%; text-align: right;">Кількість</th>
+								<th style="width: 25%">Примітка</th>
+							</tr>
+						</thead>
+						<tbody>
+							${rowsHtml}
+						</tbody>
+					</table>
+				</div>
+			`;
 				})
 				.join('');
 
@@ -1309,75 +1314,77 @@ const UsedMaterialsTable = ({
 
 			const summarySectionHtml = totalMaterialsArray.length > 0
 				? `
-				<div class="summary-section">
-					<div class="summary-title">📊 Підсумок по всіх знайдених угодах</div>
-					<div class="agreements-tags">
-						<b>Угоди, по яких використано матеріали:</b> ${foundAgreementsInlineText}
-					</div>
-					<table>
-						<thead>
-							<tr>
-								<th>Товар</th>
-								<th style="width: 18%; text-align: right;">Загальна кількість</th>
-							</tr>
-						</thead>
-						<tbody>
-							${totalMaterialsArray.map(m => `
-								<tr>
-									<td>${escapeHtml(m.name)}</td>
-									<td style="text-align: right;"><b>${escapeHtml(m.quantity)}</b> ${escapeHtml(m.units)}</td>
-								</tr>
-							`).join('')}
-						</tbody>
-					</table>
+			<div class="summary-section">
+				<div class="summary-title">📊 Підсумок по всіх знайдених угодах</div>
+				<div class="agreements-tags">
+					<b>Угоди, по яких використано матеріали:</b> ${foundAgreementsInlineText}
 				</div>
-			`
+				<table>
+					<thead>
+						<tr>
+							<th>Товар</th>
+							<th style="width: 18%; text-align: right;">Загальна кількість</th>
+						</tr>
+					</thead>
+					<tbody>
+						${totalMaterialsArray.map(m => `
+							<tr>
+								<td>${escapeHtml(m.name)}</td>
+								<td style="text-align: right;"><b>${escapeHtml(m.quantity)}</b> ${escapeHtml(m.units)}</td>
+							</tr>
+						`).join('')}
+					</tbody>
+				</table>
+			</div>
+		`
 				: '';
 
 			const reportHtml = `
-			<html>
-			<head>
-				<meta charset="utf-8" />
-				<title>Перевірка угод - ${escapeHtml(headingTerms.join(', '))}</title>
-				<style>
-					body { font-family: sans-serif; padding: 20px; color: #333; }
-					.header { text-align: center; border-bottom: 2px solid #444; margin-bottom: 20px; padding-bottom: 10px; }
-					.highlight-term { color: #e53e3e; font-weight: bold; }
-					.not-found-top { margin: 8px 0; color: #e53e3e; font-weight: bold; }
-					.agreement-section { margin-bottom: 24px; page-break-inside: avoid; }
-					.agreement-title { background: #17a2b8; color: white; padding: 8px 12px; font-weight: bold; border-radius: 4px 4px 0 0; }
-					.summary-section { margin-top: 24px; padding-top: 16px; border-top: 2px dashed #6c757d; page-break-inside: avoid; }
-					.summary-title { background: #2c5282; color: white; padding: 8px 12px; font-weight: bold; border-radius: 4px 4px 0 0; }
-					.agreements-tags { background: #edf2f7; padding: 10px 12px; border: 1px solid #dee2e6; border-top: none; }
-					table { width: 100%; border-collapse: collapse; font-size: 13px; }
-					th, td { border: 1px solid #dee2e6; padding: 8px; text-align: left; }
-					th { background: #f8f9fa; }
-					.short-box { margin-top: 20px; background: #f8f9fa; border: 1px solid #ced4da; border-radius: 4px; padding: 12px; }
-					.short-text { font-family: monospace; font-size: 13px; margin-top: 6px; word-break: break-word; }
-					.copy-btn { margin-top: 8px; padding: 6px 14px; background: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; }
-					.no-print { text-align: center; margin: 20px; }
-					@media print { .no-print, .copy-btn { display: none; } }
-				</style>
-			</head>
-			<body>
-				<div class="header">
-					<h2>📦 ${reportHeadingHtml}</h2>
-					${notFoundTopHtml}
-					<p><b>Режим:</b> ${escapeHtml(modeLabel)} | <b>Дата:</b> ${escapeHtml(currentDate)}</p>
-				</div>
-				${agreementSectionsHtml}
-				${summarySectionHtml}
-				<div class="short-box">
-					<b>📋 Короткий список (скопійовано в буфер обміну):</b>
-					<div class="short-text" id="shortListVal">${escapeHtml(shortListDisplay)}</div>
-					<button class="copy-btn" onclick="navigator.clipboard?.writeText(document.getElementById('shortListVal').innerText)">📋 Скопіювати ще раз</button>
-				</div>
-				<div class="no-print">
-					<button onclick="window.print()" style="padding: 10px 20px; background: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer;">🖨️ Друкувати</button>
-				</div>
-			</body>
-			</html>
-		`;
+		<html>
+		<head>
+			<meta charset="utf-8" />
+			<title>Перевірка угод - ${escapeHtml(titleTermsText)}</title>
+			<style>
+				body { font-family: sans-serif; padding: 20px; color: #333; }
+				.header { text-align: center; border-bottom: 2px solid #444; margin-bottom: 20px; padding-bottom: 10px; }
+				.checked-agreements-top { margin-bottom: 8px; font-size: 13px; color: #4a5568; word-break: break-word; }
+				.highlight-term { color: #e53e3e; font-weight: bold; }
+				.not-found-top { margin: 8px 0; color: #e53e3e; font-weight: bold; }
+				.agreement-section { margin-bottom: 24px; page-break-inside: avoid; }
+				.agreement-title { background: #17a2b8; color: white; padding: 8px 12px; font-weight: bold; border-radius: 4px 4px 0 0; }
+				.summary-section { margin-top: 24px; padding-top: 16px; border-top: 2px dashed #6c757d; page-break-inside: avoid; }
+				.summary-title { background: #2c5282; color: white; padding: 8px 12px; font-weight: bold; border-radius: 4px 4px 0 0; }
+				.agreements-tags { background: #edf2f7; padding: 10px 12px; border: 1px solid #dee2e6; border-top: none; }
+				table { width: 100%; border-collapse: collapse; font-size: 13px; }
+				th, td { border: 1px solid #dee2e6; padding: 8px; text-align: left; }
+				th { background: #f8f9fa; }
+				.short-box { margin-top: 20px; background: #f8f9fa; border: 1px solid #ced4da; border-radius: 4px; padding: 12px; }
+				.short-text { font-family: monospace; font-size: 13px; margin-top: 6px; word-break: break-word; }
+				.copy-btn { margin-top: 8px; padding: 6px 14px; background: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; }
+				.no-print { text-align: center; margin: 20px; }
+				@media print { .no-print, .copy-btn { display: none; } }
+			</style>
+		</head>
+		<body>
+			<div class="header">
+				${checkedAgreementsTopHtml}
+				<h2>📦 ${reportHeadingHtml}</h2>
+				${notFoundTopHtml}
+				<p><b>Режим:</b> ${escapeHtml(modeLabel)} | <b>Дата:</b> ${escapeHtml(currentDate)}</p>
+			</div>
+			${agreementSectionsHtml}
+			${summarySectionHtml}
+			<div class="short-box">
+				<b>📋 Короткий список (скопійовано в буфер обміну):</b>
+				<div class="short-text" id="shortListVal">${escapeHtml(shortListDisplay)}</div>
+				<button class="copy-btn" onclick="navigator.clipboard?.writeText(document.getElementById('shortListVal').innerText)">📋 Скопіювати ще раз</button>
+			</div>
+			<div class="no-print">
+				<button onclick="window.print()" style="padding: 10px 20px; background: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer;">🖨️ Друкувати</button>
+			</div>
+		</body>
+		</html>
+	`;
 
 			const newWindow = window.open("", "_blank", "width=1100,height=850");
 			if (newWindow) {
@@ -1390,7 +1397,7 @@ const UsedMaterialsTable = ({
 			console.error("🛑 Error in handleSearchByAgreement:", err);
 			alert("Помилка: " + err.message);
 		}
-	};;
+	};
 
 
 
