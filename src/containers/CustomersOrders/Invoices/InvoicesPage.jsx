@@ -847,6 +847,9 @@ const UsedMaterialsTable = ({
 	const [editingShortId, setEditingShortId] = useState(null);
 	const [editShortValue, setEditShortValue] = useState("");
 
+	// Стан для перемикання між dynamicProductIds і всіма продуктами
+	const [showAllProducts, setShowAllProducts] = useState(false);
+
 	// 2. ФУНКЦІЇ-ОБРОБНИКИ СТВОРЮЮТЬСЯ ПІСЛЯ ХУКІВ
 	// Передаємо productId (значення 156)
 
@@ -887,9 +890,17 @@ const UsedMaterialsTable = ({
 		const stockMap = new Map(stock.map(s => [Number(s.id), s]));
 		const summaryMap = new Map((invoicesSummary || []).map(s => [Number(s.productId), s]));
 
-		const list = dynamicProductIds.map(id => {
-			const productFromStock = stockMap.get(Number(id));
-			const userInventory = summaryMap.get(Number(id));
+		const idsToRender = showAllProducts
+			? Array.from(new Set([
+				...stock.map(s => Number(s.id)),
+				...(dynamicProductIds || []).map(id => Number(id)),
+				...(invoicesSummary || []).map(s => Number(s.productId))
+			])).filter(id => !Number.isNaN(id))
+			: (dynamicProductIds || []).map(id => Number(id));
+
+		const list = idsToRender.map(id => {
+			const productFromStock = stockMap.get(id);
+			const userInventory = summaryMap.get(id);
 
 			return {
 				productId: id,
@@ -905,7 +916,7 @@ const UsedMaterialsTable = ({
 			if (a.totalQuantity > 0 && b.totalQuantity === 0) return -1;
 			return a.name.localeCompare(b.name);
 		});
-	}, [stock, invoicesSummary, dynamicProductIds, selectedUser]);
+	}, [stock, invoicesSummary, dynamicProductIds, selectedUser, showAllProducts]);
 
 	useEffect(() => {
 		// 1. Перевіряємо умови запуску
@@ -2450,241 +2461,271 @@ const UsedMaterialsTable = ({
 				</button>
 			</div>
 
+
+
 			{isVisible && (
-				<table className={`${classes.table} ${classes.usedMaterials}`}>
-					<thead>
-						<tr className={classes.desktopHeader}>
-							<th style={{ width: "35%", textAlign: "left" }}>Товар</th>
-							<th style={{ width: "65%", textAlign: "center" }}>Управління</th>
-						</tr>
-					</thead>
-					<tbody>
-						{fullMaterialsList
-							.slice()
-							.sort((a, b) => a.name.localeCompare(b.name))
-							.filter((item) => {
+				<>
+					{isAdmin && (
+						<label
+							style={{
+								display: 'inline-flex',
+								alignItems: 'center',
+								gap: '8px',
+								margin: '10px 0',
+								padding: '8px 12px',
+								background: showAllProducts ? '#fff3cd' : '#f8f9fa',
+								border: '1px solid #ced4da',
+								borderRadius: '6px',
+								fontSize: '13px',
+								fontWeight: '600',
+								cursor: 'pointer',
+								color: '#2d3748'
+							}}
+						>
+							<input
+								type="checkbox"
+								checked={showAllProducts}
+								onChange={(e) => setShowAllProducts(e.target.checked)}
+							/>
+							<span>Показати всі товари зі складу (не лише зі списку dynamicProductIds)</span>
+						</label>
+					)}
 
-								if (isAdmin) return true; // Адмін бачить все
+					<table className={`${classes.table} ${classes.usedMaterials}`}>
+						<thead>
+							<tr className={classes.desktopHeader}>
+								<th style={{ width: "35%", textAlign: "left" }}>Товар</th>
+								<th style={{ width: "65%", textAlign: "center" }}>Управління</th>
+							</tr>
+						</thead>
+						<tbody>
+							{fullMaterialsList
+								.slice()
+								.sort((a, b) => a.name.localeCompare(b.name))
+								.filter((item) => {
 
-								const startLimit = remainingMaterialsStart?.[item.productId] ?? 0;
-								const valueInRedux = usedMaterials?.[item.productId] ?? 0;
-								const summaryItem = combinedSummary?.find(s => s.productId === item.productId);
-								const returned = summaryItem?.returned || 0;
-								const remains = summaryItem?.remains || 0;
+									if (isAdmin) return true; // Адмін бачить все
 
-								// Перевіряємо, чи є хоча б одне ненульове значення
-								return (
-									startLimit !== 0 ||
-									item.totalQuantity !== 0 ||
-									valueInRedux !== 0 ||
-									returned !== 0 ||
-									remains !== 0
-								);
-							})
-							.map((item) => {
-								const { productId, name, name_short, totalQuantity, units } = item;
-								// Отримуємо залишок на початок для конкретного ID товару
-								const startLimit = remainingMaterialsStart?.[productId] ?? 0;
-								const valueInRedux = usedMaterials?.[productId] ?? 0;
-								const summaryItem = combinedSummary?.find(s => s.productId === productId);
-								const returned = summaryItem?.returned || 0;
-								// Безпечніший варіант
-								const remains = (summaryItem?.remains ?? 0) + startLimit - valueInRedux;
+									const startLimit = remainingMaterialsStart?.[item.productId] ?? 0;
+									const valueInRedux = usedMaterials?.[item.productId] ?? 0;
+									const summaryItem = combinedSummary?.find(s => s.productId === item.productId);
+									const returned = summaryItem?.returned || 0;
+									const remains = summaryItem?.remains || 0;
 
-								const badgeBoxStyle = {
-									display: 'flex',
-									flexDirection: 'column',
-									alignItems: 'center',
-									gap: '2px',
-									flex: '1',
-									minWidth: '65px'
-								};
+									// Перевіряємо, чи є хоча б одне ненульове значення
+									return (
+										startLimit !== 0 ||
+										item.totalQuantity !== 0 ||
+										valueInRedux !== 0 ||
+										returned !== 0 ||
+										remains !== 0
+									);
+								})
+								.map((item) => {
+									const { productId, name, name_short, totalQuantity, units } = item;
+									// Отримуємо залишок на початок для конкретного ID товару
+									const startLimit = remainingMaterialsStart?.[productId] ?? 0;
+									const valueInRedux = usedMaterials?.[productId] ?? 0;
+									const summaryItem = combinedSummary?.find(s => s.productId === productId);
+									const returned = summaryItem?.returned || 0;
+									// Безпечніший варіант
+									const remains = (summaryItem?.remains ?? 0) + startLimit - valueInRedux;
 
-								const badgeBaseStyle = {
-									display: 'inline-flex',
-									alignItems: 'center',
-									justifyContent: 'center',
-									width: '100%',
-									height: '28px',
-									borderRadius: '6px',
-									fontSize: '13px',
-									fontWeight: 'bold',
-									backgroundColor: '#f8f9fa',
-									color: '#2c3e50',
-									border: '1px solid #dee2e6'
-								};
+									const badgeBoxStyle = {
+										display: 'flex',
+										flexDirection: 'column',
+										alignItems: 'center',
+										gap: '2px',
+										flex: '1',
+										minWidth: '65px'
+									};
 
-								return (
-									<tr key={productId} className={`${classes.productRow} ${isAdmin ? classes.isAdminRow : classes.isUserRow}`} >
-										{/* КОЛОНКА 1: НАЗВА */}
-										<td className={classes.nameColumn}>
-											<div style={{ fontWeight: '600', fontSize: '14px' }}>{name}</div>
-											<div style={{ fontSize: '10px', color: '#999' }}>ID: {productId}</div>
+									const badgeBaseStyle = {
+										display: 'inline-flex',
+										alignItems: 'center',
+										justifyContent: 'center',
+										width: '100%',
+										height: '28px',
+										borderRadius: '6px',
+										fontSize: '13px',
+										fontWeight: 'bold',
+										backgroundColor: '#f8f9fa',
+										color: '#2c3e50',
+										border: '1px solid #dee2e6'
+									};
 
-											<div style={{ fontSize: '10px', color: '#999', marginTop: '2px' }}>
-												Short:{' '}
-												{editingShortId === productId ? (
-													<input
-														type="text"
-														value={editShortValue}
-														onChange={(e) => setEditShortValue(e.target.value)}
-														onBlur={() => handleSaveShortName(productId)} // Збереження при втраті фокусу
-														onKeyDown={(e) => {
-															if (e.key === 'Enter') {
-																e.preventDefault();
-																e.target.blur(); // Спричиняє onBlur, який сам безпечно збереже дані
-															}
-															if (e.key === 'Escape') {
-																e.preventDefault();
-																setEditingShortId(null); // Просто закриваємо без збереження
-															}
-														}}
-														autoFocus
-														style={{
-															fontSize: '11px',
-															padding: '1px 4px',
-															border: '1px solid #007bff',
-															borderRadius: '3px',
-															outline: 'none',
-															width: '90px'
-														}}
-													/>
-												) : (
-													<span
-														onClick={() => {
-															setEditingShortId(productId);
-															setEditShortValue(name_short || "");
-														}}
-														title="Клацніть, щоб змінити"
-														style={{
-															cursor: 'pointer',
-															textDecoration: 'underline dotted',
-															color: name_short ? '#333' : '#aaa'
-														}}
-													>
-														{name_short || '—'}
-													</span>
-												)}
-											</div>
-										</td>
+									return (
+										<tr key={productId} className={`${classes.productRow} ${isAdmin ? classes.isAdminRow : classes.isUserRow}`} >
+											{/* КОЛОНКА 1: НАЗВА */}
+											<td className={classes.nameColumn}>
+												<div style={{ fontWeight: '600', fontSize: '14px' }}>{name}</div>
+												<div style={{ fontSize: '10px', color: '#999' }}>ID: {productId}</div>
 
-										{/* КОЛОНКА 2: УПРАВЛІННЯ ТА ПОКАЗНИКИ */}
-										<td className={classes.controlColumn}>
-											<div className={classes.usedWrapperOuter}>
+												<div style={{ fontSize: '10px', color: '#999', marginTop: '2px' }}>
+													Short:{' '}
+													{editingShortId === productId ? (
+														<input
+															type="text"
+															value={editShortValue}
+															onChange={(e) => setEditShortValue(e.target.value)}
+															onBlur={() => handleSaveShortName(productId)} // Збереження при втраті фокусу
+															onKeyDown={(e) => {
+																if (e.key === 'Enter') {
+																	e.preventDefault();
+																	e.target.blur(); // Спричиняє onBlur, який сам безпечно збереже дані
+																}
+																if (e.key === 'Escape') {
+																	e.preventDefault();
+																	setEditingShortId(null); // Просто закриваємо без збереження
+																}
+															}}
+															autoFocus
+															style={{
+																fontSize: '11px',
+																padding: '1px 4px',
+																border: '1px solid #007bff',
+																borderRadius: '3px',
+																outline: 'none',
+																width: '90px'
+															}}
+														/>
+													) : (
+														<span
+															onClick={() => {
+																setEditingShortId(productId);
+																setEditShortValue(name_short || "");
+															}}
+															title="Клацніть, щоб змінити"
+															style={{
+																cursor: 'pointer',
+																textDecoration: 'underline dotted',
+																color: name_short ? '#333' : '#aaa'
+															}}
+														>
+															{name_short || '—'}
+														</span>
+													)}
+												</div>
+											</td>
 
-												{/* СІТКА ПОКАЗНИКІВ */}
-												<div className={classes.statsGrid}>
-													<div className={classes.statsRow}>
-														<div style={badgeBoxStyle}>
-															<span style={{ fontSize: '9px', fontWeight: '700', color: '#95a5a6' }}>НА ПОЧАТОК</span>
-															<span style={{ ...badgeBaseStyle, backgroundColor: '#f4f6f7', color: '#7f8c8d' }}>
-																{startLimit}
-															</span>
-														</div>
-													</div>
-													<div className={classes.statsRow}>
-														<div style={badgeBoxStyle}>
-															<span style={{ fontSize: '9px', fontWeight: '700', color: '#95a5a6' }}>ВЗЯТО</span>
-															<span style={{ ...badgeBaseStyle, backgroundColor: '#eef6fc', color: '#2980b9', borderColor: '#bcdff1' }}>
-																{totalQuantity}
-															</span>
-														</div>
-														<div style={badgeBoxStyle}>
-															<span style={{ fontSize: '9px', fontWeight: '700', color: '#95a5a6' }}>ПОВЕРНЕНО</span>
-															<span style={{ ...badgeBaseStyle, color: '#e74c3c', fontWeight: 'bold' }}>
-																{/* Додаємо мінус тільки якщо число більше 0 */}
-																{returned > 0 ? `-${returned}` : returned}
-															</span>
-														</div>
-													</div>
-													<div className={classes.statsRow}>
-														<div style={badgeBoxStyle}>
-															<span style={{ fontSize: '9px', fontWeight: '700', color: '#95a5a6' }}>ЗАЛИШОК</span>
-															<span style={{
-																...badgeBaseStyle,
-																backgroundColor: remains < 0 ? '#fdedec' : (remains === 0 ? '#eafaf1' : '#fef5e7'),
-																color: remains < 0 ? '#e74c3c' : (remains === 0 ? '#27ae60' : '#d35400'),
-																border: `1px solid ${remains < 0 ? '#f5b7b1' : (remains === 0 ? '#2ecc71' : '#f8c471')
-																	}`
-															}}>
-																{remains}
-															</span>
-														</div>
-														<div style={badgeBoxStyle}>
-															<span style={{ fontSize: '9px', fontWeight: '700', color: '#95a5a6' }}>СПИСАНО</span>
-															<span className={classes.totalBadge} style={{ margin: 0, width: '100%', height: '28px' }}>
-																{valueInRedux}
-															</span>
-														</div>
-													</div>
-													{!isAdmin && (
+											{/* КОЛОНКА 2: УПРАВЛІННЯ ТА ПОКАЗНИКИ */}
+											<td className={classes.controlColumn}>
+												<div className={classes.usedWrapperOuter}>
+
+													{/* СІТКА ПОКАЗНИКІВ */}
+													<div className={classes.statsGrid}>
 														<div className={classes.statsRow}>
+															<div style={badgeBoxStyle}>
+																<span style={{ fontSize: '9px', fontWeight: '700', color: '#95a5a6' }}>НА ПОЧАТОК</span>
+																<span style={{ ...badgeBaseStyle, backgroundColor: '#f4f6f7', color: '#7f8c8d' }}>
+																	{startLimit}
+																</span>
+															</div>
+														</div>
+														<div className={classes.statsRow}>
+															<div style={badgeBoxStyle}>
+																<span style={{ fontSize: '9px', fontWeight: '700', color: '#95a5a6' }}>ВЗЯТО</span>
+																<span style={{ ...badgeBaseStyle, backgroundColor: '#eef6fc', color: '#2980b9', borderColor: '#bcdff1' }}>
+																	{totalQuantity}
+																</span>
+															</div>
+															<div style={badgeBoxStyle}>
+																<span style={{ fontSize: '9px', fontWeight: '700', color: '#95a5a6' }}>ПОВЕРНЕНО</span>
+																<span style={{ ...badgeBaseStyle, color: '#e74c3c', fontWeight: 'bold' }}>
+																	{/* Додаємо мінус тільки якщо число більше 0 */}
+																	{returned > 0 ? `-${returned}` : returned}
+																</span>
+															</div>
+														</div>
+														<div className={classes.statsRow}>
+															<div style={badgeBoxStyle}>
+																<span style={{ fontSize: '9px', fontWeight: '700', color: '#95a5a6' }}>ЗАЛИШОК</span>
+																<span style={{
+																	...badgeBaseStyle,
+																	backgroundColor: remains < 0 ? '#fdedec' : (remains === 0 ? '#eafaf1' : '#fef5e7'),
+																	color: remains < 0 ? '#e74c3c' : (remains === 0 ? '#27ae60' : '#d35400'),
+																	border: `1px solid ${remains < 0 ? '#f5b7b1' : (remains === 0 ? '#2ecc71' : '#f8c471')
+																		}`
+																}}>
+																	{remains}
+																</span>
+															</div>
+															<div style={badgeBoxStyle}>
+																<span style={{ fontSize: '9px', fontWeight: '700', color: '#95a5a6' }}>СПИСАНО</span>
+																<span className={classes.totalBadge} style={{ margin: 0, width: '100%', height: '28px' }}>
+																	{valueInRedux}
+																</span>
+															</div>
+														</div>
+														{!isAdmin && (
+															<div className={classes.statsRow}>
+																<div className={classes.buttonGroupRow}>
+																	<button className={classes.btnHistory} style={{ height: '40px' }} onClick={() => handleHistory(productId)}>📜</button>
+																</div>
+															</div>
+														)}
+													</div>
+
+													{/* БЛОК КНОПОК ТА ІНПУТІВ */}
+													{isAdmin && (
+														<div className={classes.adminActions}>
+															<input
+																type="number"
+																placeholder={`К-сть (${units})`}
+																className={classes.inputSmall}
+																style={{ height: '40px' }} // Висота для мобілки
+																value={inputValues[productId] ?? ""}
+																onChange={e => setInputValues(prev => ({ ...prev, [productId]: e.target.value }))}
+															/>
+															{/* ЗАМІНЕНИЙ ІНПУТ УГОДИ + СПИСОК ОБ'ЄКТІВ */}
+															<datalist id={`agreement-list-${productId}`}>
+																{(objectAgreements || []).map((objName) => (
+																	<option key={objName} value={objName} />
+																))}
+															</datalist>
+															<input
+																type="text"
+																list={`agreement-list-${productId}`}
+																placeholder={commonAgreement || "Угода №"}
+																className={classes.inputAgreement}
+																style={{ height: '40px' }}
+																value={agreementValues[productId] ?? ""}
+																onChange={e => setAgreementValues(prev => ({ ...prev, [productId]: e.target.value }))}
+															/>
+
+															{/* НОВИЙ ІНПУТ КОМЕНТАР */}
+															<input
+																type="text"
+																placeholder="Коментар..."
+																className={classes.inputComment}
+																style={{ height: '40px' }}
+																value={commentValues?.[productId] ?? ""}
+																onChange={e => setCommentValues(prev => ({ ...prev, [productId]: e.target.value }))}
+															/>
+
+															<button
+																disabled={isArchiveMode}
+																className={classes.btnAdd}
+																style={{ height: '45px', fontSize: '24px' }}
+																onClick={() => handleAddMaterial(productId)}
+															>
+																+
+															</button>
+
 															<div className={classes.buttonGroupRow}>
+																<button className={classes.btnUndo} style={{ height: '40px' }} onClick={() => handleUndo(productId)}>↩</button>
 																<button className={classes.btnHistory} style={{ height: '40px' }} onClick={() => handleHistory(productId)}>📜</button>
 															</div>
 														</div>
 													)}
 												</div>
-
-												{/* БЛОК КНОПОК ТА ІНПУТІВ */}
-												{isAdmin && (
-													<div className={classes.adminActions}>
-														<input
-															type="number"
-															placeholder={`К-сть (${units})`}
-															className={classes.inputSmall}
-															style={{ height: '40px' }} // Висота для мобілки
-															value={inputValues[productId] ?? ""}
-															onChange={e => setInputValues(prev => ({ ...prev, [productId]: e.target.value }))}
-														/>
-														{/* ЗАМІНЕНИЙ ІНПУТ УГОДИ + СПИСОК ОБ'ЄКТІВ */}
-														<datalist id={`agreement-list-${productId}`}>
-															{(objectAgreements || []).map((objName) => (
-																<option key={objName} value={objName} />
-															))}
-														</datalist>
-														<input
-															type="text"
-															list={`agreement-list-${productId}`}
-															placeholder={commonAgreement || "Угода №"}
-															className={classes.inputAgreement}
-															style={{ height: '40px' }}
-															value={agreementValues[productId] ?? ""}
-															onChange={e => setAgreementValues(prev => ({ ...prev, [productId]: e.target.value }))}
-														/>
-
-														{/* НОВИЙ ІНПУТ КОМЕНТАР */}
-														<input
-															type="text"
-															placeholder="Коментар..."
-															className={classes.inputComment}
-															style={{ height: '40px' }}
-															value={commentValues?.[productId] ?? ""}
-															onChange={e => setCommentValues(prev => ({ ...prev, [productId]: e.target.value }))}
-														/>
-
-														<button
-															disabled={isArchiveMode}
-															className={classes.btnAdd}
-															style={{ height: '45px', fontSize: '24px' }}
-															onClick={() => handleAddMaterial(productId)}
-														>
-															+
-														</button>
-
-														<div className={classes.buttonGroupRow}>
-															<button className={classes.btnUndo} style={{ height: '40px' }} onClick={() => handleUndo(productId)}>↩</button>
-															<button className={classes.btnHistory} style={{ height: '40px' }} onClick={() => handleHistory(productId)}>📜</button>
-														</div>
-													</div>
-												)}
-											</div>
-										</td>
-									</tr>
-								);
-							})}
-					</tbody>
-				</table>
+											</td>
+										</tr>
+									);
+								})}
+						</tbody>
+					</table>
+				</>
 			)}
 
 
@@ -5199,10 +5240,10 @@ const InvoicesPage = ({
 						>
 							<option value="">-- Оберіть матеріал зі списку --</option>
 							{(stock || [])
-								.filter(product => {
-									const pId = String(product.productId || product.id);
-									return (dynamicProductIds || []).some(id => String(id) === pId);
-								})
+								// .filter(product => {
+								// 	const pId = String(product.productId || product.id);
+								// 	return (dynamicProductIds || []).some(id => String(id) === pId);
+								// })
 								.sort((a, b) => (a.name || "").localeCompare(b.name || ""))
 								.map((product) => (
 									<option key={product.productId || product.id} value={product.name}>
