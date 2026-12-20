@@ -70,6 +70,19 @@ const CrewInventoryReport = ({
 		return (dynamicProductIds || []).map(pid => {
 			const product = stock?.find(s => String(s.id) === String(pid));
 
+			const rawImage =
+				product?.image ||
+				product?.img ||
+				product?.imageUrl ||
+				product?.photo ||
+				(Array.isArray(product?.images) ? product.images[0] : '') ||
+				'';
+
+			const imageUrl =
+				rawImage && !rawImage.startsWith('http') && !rawImage.startsWith('/')
+					? `/${rawImage}`
+					: rawImage;
+
 			const prev = Number(remainingMaterialsStart?.[pid] ?? partnerRemainingStart?.[pid] ?? 0);
 
 			const summaryItem = Array.isArray(invoicesSummary)
@@ -102,6 +115,7 @@ const CrewInventoryReport = ({
 			return {
 				pid,
 				name: product?.name || `ID ${pid}`,
+				imageUrl,
 				prev, taken, back, spent, calc, fact, diff,
 				isEmpty: prev === 0 && taken === 0 && back === 0 && spent === 0 && fact === 0
 			};
@@ -547,6 +561,7 @@ const CrewInventoryReport = ({
 					<tbody>
 						{reportRows.map(row => {
 							const pid = row.pid;
+							const productUrl = `/product/${pid}`;
 
 							{/* ЗАМІНА: isChanged нам тепер фактично не потрібен для логіки "збережено", 
            оскільки Redux оновлюється автоматично. Але якщо ви хочете підсвітку, 
@@ -557,7 +572,48 @@ const CrewInventoryReport = ({
 							return (
 								<tr key={pid}>
 									<td data-label="Товар" style={{ fontSize: '12px' }}>
-										{row.name}
+										<div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+											{row.imageUrl && (
+												<a
+													href={productUrl}
+													title={`Відкрити ${row.name}`}
+													style={{ flexShrink: 0 }}
+												>
+													<img
+														src={row.imageUrl}
+														alt={row.name}
+														loading="lazy"
+														style={{
+															width: '28px',
+															height: '28px',
+															objectFit: 'contain',
+															borderRadius: '4px',
+															border: '1px solid #dee2e6',
+															backgroundColor: '#fff',
+															padding: '1px',
+															display: 'block'
+														}}
+														onError={(e) => {
+															e.currentTarget.style.display = 'none';
+														}}
+													/>
+												</a>
+											)}
+											<div style={{ minWidth: 0 }}>
+												<a
+													href={productUrl}
+													style={{
+														color: '#0b5ed7',
+														textDecoration: 'underline',
+														fontWeight: '500',
+														wordBreak: 'break-word'
+													}}
+												>
+													{row.name}
+												</a>
+												<div style={{ fontSize: '10px', color: '#999' }}>ID: {row.pid}</div>
+											</div>
+										</div>
 									</td>
 
 									<td data-label="Залишок на початок місяця" style={{ textAlign: 'center' }}>
@@ -2751,8 +2807,6 @@ const UsedMaterialsTable = ({
 													{imageUrl && (
 														<a
 															href={productUrl}
-															target="_blank"
-															rel="noopener noreferrer"
 															title={`Відкрити ${name}`}
 															style={{ flexShrink: 0 }}
 														>
@@ -2779,8 +2833,6 @@ const UsedMaterialsTable = ({
 													<div style={{ minWidth: 0 }}>
 														<a
 															href={productUrl}
-															target="_blank"
-															rel="noopener noreferrer"
 															style={{
 																fontWeight: '600',
 																fontSize: '14px',
