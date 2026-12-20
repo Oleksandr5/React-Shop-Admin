@@ -1813,6 +1813,42 @@ const UsedMaterialsTable = ({
 		}
 	};
 
+	const [savingProductIds, setSavingProductIds] = useState({});
+
+	const handleToggleProductInDynamicList = async (productId, isChecked) => {
+		if (isArchiveMode) {
+			alert("Неможливо оновити список товарів у режимі перегляду архіву.");
+			return;
+		}
+
+		const numericId = Number(productId);
+		if (Number.isNaN(numericId)) return;
+
+		const currentIds = (dynamicProductIds || []).map(Number);
+		const nextIds = isChecked
+			? Array.from(new Set([...currentIds, numericId]))
+			: currentIds.filter((id) => id !== numericId);
+
+		setSavingProductIds((prev) => ({ ...prev, [numericId]: true }));
+
+		try {
+			await firebase.database().ref('settings/productsForWorkOrders').set(nextIds);
+			setLiveDynamicProductIds(nextIds);
+			if (isEditingIds) {
+				setNewIdsString(nextIds.join(', '));
+			}
+		} catch (err) {
+			console.error('Помилка оновлення списку dynamicProductIds:', err);
+			alert('Не вдалося оновити список товарів у Firebase.');
+		} finally {
+			setSavingProductIds((prev) => {
+				const copy = { ...prev };
+				delete copy[numericId];
+				return copy;
+			});
+		}
+	};
+
 	const handleSaveUserIds = async () => {
 		const idsArray = newUserIdsString
 			.split(',')
@@ -2731,7 +2767,22 @@ const UsedMaterialsTable = ({
 								checked={showAllProducts}
 								onChange={(e) => setShowAllProducts(e.target.checked)}
 							/>
-							<span>Показати всі товари зі складу (не лише зі списку dynamicProductIds)</span>
+							<span>
+								<span style={{ color: '#0f766e', fontWeight: '700' }}>Показати всі товари зі складу</span>{' '}
+								<span style={{ color: '#64748b', fontWeight: '500' }}>(не лише зі списку </span>
+								<span
+									style={{
+										color: '#b45309',
+										backgroundColor: '#fef3c7',
+										padding: '1px 5px',
+										borderRadius: '4px',
+										fontWeight: '700'
+									}}
+								>
+									dynamicProductIds
+								</span>
+								<span style={{ color: '#64748b', fontWeight: '500' }}>)</span>
+							</span>
 						</label>
 					)}
 
@@ -2768,6 +2819,11 @@ const UsedMaterialsTable = ({
 								.map((item) => {
 									const { productId, name, name_short, totalQuantity, units, imageUrl } = item;
 									const productUrl = `/product/${productId}`;
+									const numericProductId = Number(productId);
+									const isInDynamicList = (dynamicProductIds || []).some(
+										(id) => Number(id) === numericProductId
+									);
+									const isSavingToggle = Boolean(savingProductIds[numericProductId]);
 									// Отримуємо залишок на початок для конкретного ID товару
 									const startLimit = remainingMaterialsStart?.[productId] ?? 0;
 									const valueInRedux = usedMaterials?.[productId] ?? 0;
@@ -2802,34 +2858,81 @@ const UsedMaterialsTable = ({
 									return (
 										<tr key={productId} className={`${classes.productRow} ${isAdmin ? classes.isAdminRow : classes.isUserRow}`} >
 											{/* КОЛОНКА 1: НАЗВА */}
-											<td className={classes.nameColumn}>
+											{/* КОЛОНКА 1: НАЗВА */}
+											<td className={classes.nameColumn} style={{ paddingLeft: isAdmin && showAllProducts ? '8px' : undefined }}>
 												<div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-													{imageUrl && (
-														<a
-															href={productUrl}
-															title={`Відкрити ${name}`}
-															style={{ flexShrink: 0 }}
+													{isAdmin && showAllProducts && (
+														<label
+															title={
+																isArchiveMode
+																	? 'У режимі архіву редагування недоступне'
+																	: isInDynamicList
+																		? 'Прибрати товар зі списку dynamicProductIds'
+																		: 'Додати товар у список dynamicProductIds'
+															}
+															style={{
+																display: 'inline-flex',
+																alignItems: 'center',
+																justifyContent: 'center',
+																width: '20px',
+																height: '20px',
+																flexShrink: 0,
+																margin: 0,
+																cursor: isArchiveMode || isSavingToggle ? 'not-allowed' : 'pointer',
+																opacity: isSavingToggle ? 0.5 : 1
+															}}
 														>
-															<img
-																src={imageUrl}
-																alt={name}
-																loading="lazy"
+															<input
+																type="checkbox"
+																checked={isInDynamicList}
+																disabled={isArchiveMode || isSavingToggle}
+																onChange={(e) => handleToggleProductInDynamicList(productId, e.target.checked)}
 																style={{
-																	width: '34px',
-																	height: '34px',
-																	objectFit: 'contain',
-																	borderRadius: '4px',
-																	border: '1px solid #dee2e6',
-																	backgroundColor: '#fff',
-																	padding: '2px',
-																	display: 'block'
-																}}
-																onError={(e) => {
-																	e.currentTarget.style.display = 'none';
+																	margin: 0,
+																	width: '16px',
+																	height: '16px',
+																	accentColor: '#198754',
+																	cursor: 'inherit'
 																}}
 															/>
-														</a>
+														</label>
 													)}
+
+													{/* Фіксована колонка під картинку, щоб усі рядки вирівнювалися по вертикалі */}
+													<div
+														style={{
+															width: '34px',
+															height: '34px',
+															flexShrink: 0,
+															display: 'flex',
+															alignItems: 'center',
+															justifyContent: 'center'
+														}}
+													>
+														{imageUrl ? (
+															<a href={productUrl} title={`Відкрити ${name}`} style={{ display: 'block' }}>
+																<img
+																	src={imageUrl}
+																	alt={name}
+																	loading="lazy"
+																	style={{
+																		width: '34px',
+																		height: '34px',
+																		objectFit: 'contain',
+																		borderRadius: '4px',
+																		border: '1px solid #dee2e6',
+																		backgroundColor: '#fff',
+																		padding: '2px',
+																		display: 'block'
+																	}}
+																	onError={(e) => {
+																		e.currentTarget.style.display = 'none';
+																	}}
+																/>
+															</a>
+														) : null}
+													</div>
+
 													<div style={{ minWidth: 0 }}>
 														<a
 															href={productUrl}
