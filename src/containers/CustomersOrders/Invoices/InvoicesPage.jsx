@@ -960,8 +960,6 @@ const UsedMaterialsTable = ({
 				return;
 			}
 
-			const isMultiAgreement = rawTerm.includes(',');
-
 			// Розбиваємо введений рядок по комах, прибираємо зайві пробіли та порожні значення
 			const agreementsList = rawTerm
 				.split(',')
@@ -982,11 +980,11 @@ const UsedMaterialsTable = ({
 				return normalizedTerms.some(term => normalizedAg.includes(term));
 			};
 
-			const mergeHistorySources = (baseHistory = {}, extraHistory = {}) => {
+			// Безпечне об'єднання історій з дедуплікацією по logKey (щоб не дублювати LIVE-записи)
+			const mergeHistorySources = (baseHistory = {}, extraHistory = {}, extraTag = "АРХІВ") => {
 				const merged = {};
-				let idx = 0;
 
-				const appendSource = (sourceObj, fallbackTag = "") => {
+				const appendSource = (sourceObj, sourceTag = "", isArchive = false) => {
 					if (!sourceObj || typeof sourceObj !== 'object') return;
 
 					Object.entries(sourceObj).forEach(([uId, userProducts]) => {
@@ -999,33 +997,53 @@ const UsedMaterialsTable = ({
 
 							Object.entries(logsObj).forEach(([logKey, logData]) => {
 								if (!logData || typeof logData !== 'object') return;
-								const uniqueKey = `${logKey}_${fallbackTag}_${idx++}`;
-								merged[uId][productId][uniqueKey] = {
+
+								const targetKey = isArchive ? `archive_${sourceTag}_${logKey}` : logKey;
+								const existing = merged[uId][productId][targetKey];
+
+								// Якщо запис уже є і новіший за createdAt — оновлюємо
+								if (existing && (existing.createdAt || 0) > (logData.createdAt || 0)) {
+									return;
+								}
+
+								merged[uId][productId][targetKey] = {
 									...logData,
-									_archiveSource: logData._archiveSource || fallbackTag
+									_archiveSource: logData._archiveSource || (isArchive ? sourceTag : "")
 								};
 							});
 						});
 					});
 				};
 
-				appendSource(baseHistory, "LIVE");
-				appendSource(extraHistory, "АРХІВ");
+				appendSource(baseHistory, "", false);
+				appendSource(extraHistory, extraTag, true);
 
 				return merged;
 			};
 
-			let effectiveAllHistory = allUsedMaterialsHistory || {};
-			let effectiveSingleHistory = usedMaterialsHistory || {};
+			const baseAllHistory = allUsedMaterialsHistory || {};
+			const currentSingleHistory = usedMaterialsHistory || {};
 
+			// 1. Формуємо актуальний LIVE-знімок:
+			// - якщо є selectedUser і ми не в режимі архіву, його гілка має пріоритет над старим rawAllUsedMaterialsHistory
+			let effectiveLiveHistory = { ...baseAllHistory };
+			if (!isArchiveMode && selectedUser) {
+				effectiveLiveHistory = {
+					...effectiveLiveHistory,
+					[selectedUser]: currentSingleHistory
+				};
+			}
+
+			// 2. Якщо увімкнений пошук по всіх архівах — підмішуємо архівні дані
+			let effectiveAllHistory = effectiveLiveHistory;
 			if (isSearchAllArchives && typeof onLoadAllArchives === 'function') {
 				const archiveHistory = await onLoadAllArchives();
 
-				if (effectiveAllHistory && Object.keys(effectiveAllHistory).length > 0) {
-					effectiveAllHistory = mergeHistorySources(effectiveAllHistory, archiveHistory || {});
-				} else if (effectiveSingleHistory && Object.keys(effectiveSingleHistory).length > 0) {
-					const wrappedSingle = selectedUser ? { [selectedUser]: effectiveSingleHistory } : {};
-					effectiveAllHistory = mergeHistorySources(wrappedSingle, archiveHistory || {});
+				if (effectiveLiveHistory && Object.keys(effectiveLiveHistory).length > 0) {
+					effectiveAllHistory = mergeHistorySources(effectiveLiveHistory, archiveHistory || {}, "АРХІВ");
+				} else if (currentSingleHistory && Object.keys(currentSingleHistory).length > 0) {
+					const wrappedSingle = selectedUser ? { [selectedUser]: currentSingleHistory } : {};
+					effectiveAllHistory = mergeHistorySources(wrappedSingle, archiveHistory || {}, "АРХІВ");
 				} else {
 					effectiveAllHistory = archiveHistory || {};
 				}
@@ -1105,11 +1123,11 @@ const UsedMaterialsTable = ({
 			} else {
 				const productIdsToScan =
 					dynamicProductIds && dynamicProductIds.length > 0
-						? Array.from(new Set([...dynamicProductIds.map(String), ...Object.keys(effectiveSingleHistory)]))
-						: Object.keys(effectiveSingleHistory);
+						? Array.from(new Set([...dynamicProductIds.map(String), ...Object.keys(currentSingleHistory)]))
+						: Object.keys(currentSingleHistory);
 
 				productIdsToScan.forEach(productId => {
-					processProductHistory(productId, effectiveSingleHistory[productId], selectedUser || "");
+					processProductHistory(productId, currentSingleHistory[productId], selectedUser || "");
 				});
 			}
 
@@ -1131,17 +1149,15 @@ const UsedMaterialsTable = ({
 				return !foundAgreementsList.some(foundAg => foundAg.toLowerCase().includes(normItem));
 			});
 
-			// Запити/фрагменти, по яких Є списання (забираємо ті, що в notFoundAgreements)
+			// Запити/фрагменти, по яких Є списання
 			const activeSearchTerms = agreementsList.filter(rawItem => {
 				const normItem = rawItem.toLowerCase();
 				return foundAgreementsList.some(foundAg => foundAg.toLowerCase().includes(normItem));
 			});
 
-			// Усі перевірені угоди для <title> вікна та верхнього рядка "Перевірка угод:"
 			const titleTermsText = agreementsList.join(', ');
 			const checkedAgreementsTopHtml = `<div class="checked-agreements-top"><b>Перевірка угод:</b> ${escapeHtml(titleTermsText)}</div>`;
 
-			// Для <h2> залишаємо лише ті угоди, по яких є списання
 			const headingTerms = activeSearchTerms.length > 0 ? activeSearchTerms : foundAgreementsList;
 
 			let reportHeadingHtml = '';
@@ -1191,7 +1207,7 @@ const UsedMaterialsTable = ({
 				}
 			}
 
-			// 1. Групуємо по (угода + виконавець), зберігаючи порядок знайдених угод
+			// 1. Групуємо по (угода + виконавець)
 			const groupedMap = new Map();
 
 			foundAgreementsList.forEach(ag => {
@@ -1219,7 +1235,7 @@ const UsedMaterialsTable = ({
 
 			const groupsArray = Array.from(groupedMap.values());
 
-			// 2. Підбиваємо ідентичні товари по всіх знайдених угодах та архівах
+			// 2. Підбиваємо ідентичні товари
 			const totalsMap = new Map();
 
 			foundMaterials.forEach(m => {
@@ -1239,7 +1255,7 @@ const UsedMaterialsTable = ({
 
 			const totalMaterialsArray = Array.from(totalsMap.values());
 
-			// 3. Короткий список по підбитих товарах (без повторів і з підбитою кількістю):
+			// 3. Короткий список
 			const resolveShortLabel = (item) => {
 				const rawShort = item.name_short != null ? String(item.name_short).trim() : '';
 				const isEmptyOrNo = rawShort === '' || rawShort.toLowerCase() === 'no';
@@ -1268,12 +1284,11 @@ const UsedMaterialsTable = ({
 
 			const shortListDisplay = shortNamesText || '— (немає товарів для короткого списку)';
 
-			// Копіюємо короткий список у буфер обміну
 			if (navigator.clipboard && navigator.clipboard.writeText) {
 				navigator.clipboard.writeText(shortNamesText).catch(() => { });
 			}
 
-			// 4. Формуємо HTML-звіт з таблицями
+			// 4. HTML-звіт
 			const currentDate = new Date().toLocaleString('uk-UA');
 			const modeLabel = isSearchAllArchives
 				? "LIVE + ВСІ АРХІВИ"
@@ -1410,7 +1425,152 @@ const UsedMaterialsTable = ({
 		}
 	};
 
+	const handleQuickCheckAgreement = () => {
+		const rawTerm = searchAgreement.trim();
+		if (!rawTerm) {
+			alert("Введіть номер угоди для пошуку");
+			return;
+		}
 
+		const formatCrewLabel = (uId) => {
+			if (!uId && uId !== 0) return "поточна гілка";
+			const userObj = (customers || []).find(c => String(c.id) === String(uId));
+			const namePart = userObj?.name ? userObj.name.trim() : "";
+			return namePart ? `${namePart}(${uId})` : `ID(${uId})`;
+		};
+
+		const userLabel = formatCrewLabel(selectedUser);
+
+		// Підтримка кількох угод/фрагментів/виразів через кому
+		const agreementsList = rawTerm
+			.split(',')
+			.map(item => item.trim())
+			.filter(item => item !== '');
+
+		if (agreementsList.length === 0) {
+			alert("Введіть коректний номер угоди для пошуку");
+			return;
+		}
+
+		const normalizedTerms = agreementsList.map(term => term.toLowerCase());
+
+		// Частковий збіг (включно з фразами/виразами та номерами)
+		const matchesAnyTerm = (agreementValue) => {
+			const normalizedAg = String(agreementValue || '').trim().toLowerCase();
+			if (!normalizedAg) return false;
+			return normalizedTerms.some(term => normalizedAg.includes(term));
+		};
+
+		// 1. Беремо актуальну історію поточного користувача (без зайвого Firebase-трафіку)
+		const allHistory = usedMaterialsHistory || {};
+		const foundMaterials = [];
+
+		// Скануємо і dynamicProductIds, і ключі з usedMaterialsHistory (щоб не пропустити нові товари)
+		const productIdsToScan =
+			dynamicProductIds && dynamicProductIds.length > 0
+				? Array.from(new Set([...dynamicProductIds.map(String), ...Object.keys(allHistory)]))
+				: Object.keys(allHistory);
+
+		productIdsToScan.forEach(productId => {
+			const productHistoryRaw = allHistory[productId];
+			if (!productHistoryRaw || typeof productHistoryRaw !== 'object') return;
+
+			const historyArray = Object.values(productHistoryRaw);
+			const matches = historyArray.filter(log => matchesAnyTerm(log.agreement));
+
+			if (matches.length > 0) {
+				const productInfo = fullMaterialsList.find(
+					s => String(s.productId) === String(productId) || String(s.id) === String(productId)
+				);
+
+				matches.forEach(match => {
+					const date = match.createdAt
+						? new Date(match.createdAt).toLocaleString("uk-UA", {
+							day: '2-digit',
+							month: '2-digit',
+							year: '2-digit',
+							hour: '2-digit',
+							minute: '2-digit'
+						})
+						: "---";
+
+					foundMaterials.push({
+						agreement: String(match.agreement || '').trim(),
+						name: productInfo?.name || `Товар #${productId}`,
+						name_short: productInfo?.name_short || "",
+						quantity: Number(match.value || 0),
+						units: productInfo?.units || '',
+						date,
+						comment: match.comment || ""
+					});
+				});
+			}
+		});
+
+		const searchLabel = agreementsList.length > 1
+			? `угодах (${agreementsList.join(', ')})`
+			: `угоді №${agreementsList[0]}`;
+
+		const branchHeader = `${userLabel} — знайдено: ${foundMaterials.length}`;
+
+		if (foundMaterials.length === 0) {
+			alert(`По ${searchLabel} [${userLabel}] не списано товарів`);
+			return;
+		}
+
+		// 2. Детальний список з датами, угодою та кількістю
+		const listText = foundMaterials
+			.map(m => {
+				const commentPart = m.comment ? ` (Прим: ${m.comment})` : "";
+				const agPart = agreementsList.length > 1 || m.agreement !== agreementsList[0]
+					? ` [Угода: ${m.agreement}]`
+					: "";
+				return `• [${m.date}]${agPart} ${m.name}: ${m.quantity} ${m.units}${commentPart}`;
+			})
+			.join('\n');
+
+		// 3. Короткий список: агрегуємо однакові назви, фільтруємо порожні та "no"
+		const shortTotalsMap = new Map();
+		foundMaterials.forEach(m => {
+			const rawShort = m.name_short ? String(m.name_short).trim() : '';
+			const isEmptyOrNo = rawShort === '' || rawShort.toLowerCase() === 'no';
+			const nameToUse = !isEmptyOrNo ? rawShort : (m.name ? String(m.name).trim() : '');
+			if (!nameToUse) return;
+
+			const prev = shortTotalsMap.get(nameToUse) || 0;
+			shortTotalsMap.set(nameToUse, Number((prev + Number(m.quantity || 0)).toFixed(4)));
+		});
+
+		const shortNamesText = Array.from(shortTotalsMap.entries())
+			.map(([name, qty]) => `${name}-${qty}`)
+			.join(', ');
+
+		const shortListDisplay = shortNamesText || '— (немає товарів для короткого списку)';
+
+		// 4. Копіюємо в буфер обміну та показуємо alert
+		const alertMessage =
+			`📦 Товари списані по ${searchLabel} (${branchHeader}):\n\n` +
+			`${listText}\n\n` +
+			`📋 Короткий список:\n${shortListDisplay}\n\n` +
+			`✅ Короткий список скопійовано в буфер обміну!`;
+
+		const fallbackMessage =
+			`📦 Товари списані по ${searchLabel} (${branchHeader}):\n\n` +
+			`${listText}\n\n` +
+			`📋 Короткий список:\n${shortListDisplay}`;
+
+		if (navigator.clipboard && navigator.clipboard.writeText) {
+			navigator.clipboard.writeText(shortNamesText)
+				.then(() => alert(alertMessage))
+				.catch(() => {
+					alert(fallbackMessage);
+					prompt("Скопіюйте короткий список (Ctrl+C):", shortNamesText);
+				});
+		} else {
+			alert(fallbackMessage);
+			prompt("Скопіюйте короткий список (Ctrl+C):", shortNamesText);
+		}
+	};
 
 	const handleAddObjectAgreement = async () => {
 		const rawName = newObjectName.trim();
@@ -2344,7 +2504,10 @@ const UsedMaterialsTable = ({
 				</div>
 
 				<div className={classes.ga_searchBlock}>
-					<label style={{ fontWeight: 'bold', color: '#2d3748' }}>🔍 Перевірка угоди:</label>
+					<label style={{ color: '#2d3748' }}>
+						<strong style={{ fontWeight: 'bold' }}>🔍 Перевірка угоди</strong> (можна через кому декілька угод. Наприклад:{' '}
+						<span style={{ color: '#e53e3e', fontWeight: 'bold' }}>123456, 345678</span>):
+					</label>
 					<div className={classes.ga_searchRow}>
 						<input
 							type="text"
@@ -2356,10 +2519,20 @@ const UsedMaterialsTable = ({
 							style={{ flex: '2' }}
 						/>
 						<button
+							onClick={handleQuickCheckAgreement}
+							disabled={isLoadingAllArchives}
+							type="button"
+							className={`${classes.ga_btnBase} ${classes.ga_btnCheck}`}
+							style={{ flexShrink: 0 }}
+						>
+							Перевірка угоди
+						</button>
+						<button
 							onClick={handleSearchByAgreement}
 							disabled={isLoadingAllArchives}
 							type="button"
 							className={`${classes.ga_btnBase} ${classes.ga_btnSearch}`}
+							style={{ flexShrink: 0 }}
 						>
 							{isLoadingAllArchives ? "⏳ Завантаження архівів..." : "Знайти товари"}
 						</button>

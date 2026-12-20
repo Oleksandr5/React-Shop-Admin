@@ -1141,6 +1141,23 @@
 .ga_btnBlue   { background-color: #4a6cf7 !important; }
 .ga_btnGreen  { background-color: #2ecc71 !important; }
 
+.ga_btnCheck {
+    background-color: #28a745 !important;
+    color: #fff !important;
+    flex-shrink: 0;
+}
+
+.ga_btnCheck:hover:not(:disabled) {
+    background-color: #218838 !important;
+}
+
+.ga_btnCheck:disabled {
+    background-color: #8fd19e !important;
+    color: #f4fbf6 !important;
+    opacity: 1;
+    cursor: not-allowed;
+}
+
 .ga_btnToggle {
     width: 100%;
     min-height: 50px;
