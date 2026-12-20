@@ -902,12 +902,27 @@ const UsedMaterialsTable = ({
 			const productFromStock = stockMap.get(id);
 			const userInventory = summaryMap.get(id);
 
+			const rawImage =
+				productFromStock?.image ||
+				productFromStock?.img ||
+				productFromStock?.imageUrl ||
+				productFromStock?.photo ||
+				(Array.isArray(productFromStock?.images) ? productFromStock.images[0] : '') ||
+				userInventory?.image ||
+				'';
+
+			const imageUrl =
+				rawImage && !rawImage.startsWith('http') && !rawImage.startsWith('/')
+					? `https://react-shop-54401.web.app/${rawImage}`
+					: rawImage;
+
 			return {
 				productId: id,
 				name: productFromStock?.name || userInventory?.name || `Товар #${id}`,
 				name_short: productFromStock?.name_short || userInventory?.name_short || "",
 				units: productFromStock?.units || userInventory?.units || '',
-				totalQuantity: userInventory ? userInventory.totalQuantity : 0
+				totalQuantity: userInventory ? userInventory.totalQuantity : 0,
+				imageUrl
 			};
 		});
 
@@ -2695,7 +2710,8 @@ const UsedMaterialsTable = ({
 									);
 								})
 								.map((item) => {
-									const { productId, name, name_short, totalQuantity, units } = item;
+									const { productId, name, name_short, totalQuantity, units, imageUrl } = item;
+									const productUrl = `/product/${productId}`;
 									// Отримуємо залишок на початок для конкретного ID товару
 									const startLimit = remainingMaterialsStart?.[productId] ?? 0;
 									const valueInRedux = usedMaterials?.[productId] ?? 0;
@@ -2731,8 +2747,53 @@ const UsedMaterialsTable = ({
 										<tr key={productId} className={`${classes.productRow} ${isAdmin ? classes.isAdminRow : classes.isUserRow}`} >
 											{/* КОЛОНКА 1: НАЗВА */}
 											<td className={classes.nameColumn}>
-												<div style={{ fontWeight: '600', fontSize: '14px' }}>{name}</div>
-												<div style={{ fontSize: '10px', color: '#999' }}>ID: {productId}</div>
+												<div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+													{imageUrl && (
+														<a
+															href={productUrl}
+															target="_blank"
+															rel="noopener noreferrer"
+															title={`Відкрити ${name}`}
+															style={{ flexShrink: 0 }}
+														>
+															<img
+																src={imageUrl}
+																alt={name}
+																loading="lazy"
+																style={{
+																	width: '34px',
+																	height: '34px',
+																	objectFit: 'contain',
+																	borderRadius: '4px',
+																	border: '1px solid #dee2e6',
+																	backgroundColor: '#fff',
+																	padding: '2px',
+																	display: 'block'
+																}}
+																onError={(e) => {
+																	e.currentTarget.style.display = 'none';
+																}}
+															/>
+														</a>
+													)}
+													<div style={{ minWidth: 0 }}>
+														<a
+															href={productUrl}
+															target="_blank"
+															rel="noopener noreferrer"
+															style={{
+																fontWeight: '600',
+																fontSize: '14px',
+																color: '#0b5ed7',
+																textDecoration: 'underline',
+																wordBreak: 'break-word'
+															}}
+														>
+															{name}
+														</a>
+														<div style={{ fontSize: '10px', color: '#999' }}>ID: {productId}</div>
+													</div>
+												</div>
 
 												<div style={{ fontSize: '10px', color: '#999', marginTop: '2px' }}>
 													Short:{' '}
@@ -2741,15 +2802,15 @@ const UsedMaterialsTable = ({
 															type="text"
 															value={editShortValue}
 															onChange={(e) => setEditShortValue(e.target.value)}
-															onBlur={() => handleSaveShortName(productId)} // Збереження при втраті фокусу
+															onBlur={() => handleSaveShortName(productId)}
 															onKeyDown={(e) => {
 																if (e.key === 'Enter') {
 																	e.preventDefault();
-																	e.target.blur(); // Спричиняє onBlur, який сам безпечно збереже дані
+																	e.target.blur();
 																}
 																if (e.key === 'Escape') {
 																	e.preventDefault();
-																	setEditingShortId(null); // Просто закриваємо без збереження
+																	setEditingShortId(null);
 																}
 															}}
 															autoFocus
@@ -2766,7 +2827,7 @@ const UsedMaterialsTable = ({
 														<span
 															onClick={() => {
 																setEditingShortId(productId);
-																setEditShortValue(name_short || "");
+																setEditShortValue(name_short || '');
 															}}
 															title="Клацніть, щоб змінити"
 															style={{
